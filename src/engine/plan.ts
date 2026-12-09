@@ -55,7 +55,14 @@ export interface State {
     /** What was last sent to Intervals.icu, per session id: "date|signature" */
     pushed?: Record<string, string>;
   };
-  coach: { apiKey?: string; messages: unknown[] };
+  coach: {
+    /** Anthropic key and conversation */
+    apiKey?: string; messages: unknown[];
+    /** Google AI Studio key, chosen model and its own conversation (formats differ, so histories are kept apart) */
+    geminiKey?: string; geminiModel?: string; geminiMessages?: unknown[];
+    /** Which one answers; defaults to whichever has a key */
+    provider?: 'anthropic' | 'gemini';
+  };
   /** Adaptation proposals the athlete dismissed (cleared when the week rolls over) */
   dismissedAdapt?: string[];
   /** Level offsets per workout type, earned through execution (see execution.ts) */

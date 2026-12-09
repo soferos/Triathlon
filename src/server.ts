@@ -12,7 +12,8 @@ import { analyzeExecution, applyProgress, plannedReps, progressKey, revertProgre
 import { buildLeg } from './engine/course.ts';
 import { Intervals, IntervalsError, racesFrom, thresholdsFrom } from './intervals.ts';
 import type { Session } from './engine/types.ts';
-import { chatView, COACH_MODEL, coachConfigured, CoachError, coachTurn, DEBRIEF_PROMPT } from './coach.ts';
+import { activeProvider, chatView, coachConfigured, coachInfo, CoachError, coachTurn, DEBRIEF_PROMPT, geminiKeyOf, resetConversation } from './coach.ts';
+import { GeminiError, listModels, pickModel } from './gemini.ts';
 
 const ROOT = join(import.meta.dirname, '..');
 const PUBLIC = join(ROOT, 'public');
@@ -180,7 +181,7 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
   const routes: Record<string, (req: IncomingMessage, id?: string) => Promise<unknown>> = {
     'GET /api/state': async () => {
       if (ensureHorizon(s(), today())) store.save();
-      return { ...viewState(s(), today()), auth: { enabled: auth.enabled }, coach: { configured: coachConfigured(s()), model: COACH_MODEL, messages: chatView(s()) } };
+      return { ...viewState(s(), today()), auth: { enabled: auth.enabled }, coach: { ...coachInfo(s()), messages: chatView(s()) } };
     },
 
     'POST /api/coach': async (req) => {
@@ -191,7 +192,7 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
       busy = true;
       try { return { ok: true, ...(await runCoach(message)) }; } finally { busy = false; }
     },
-    'DELETE /api/coach': async () => { s().coach.messages = []; return { ok: true }; },
+    'DELETE /api/coach': async () => { resetConversation(s()); return { ok: true }; },
     // A written review of the week just finished, produced by the coach on request.
     'POST /api/coach/debrief': async () => {
       if (busy) throw new HttpError(409, 'The coach is still answering your previous message.');
@@ -203,10 +204,54 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
         return { ok: true, ...r };
       } finally { busy = false; }
     },
+    // Save (or remove) a coach key. A Gemini key is checked against Google before it is kept, and
+    // pasting one switches the coach to Gemini; the Anthropic key behaves as before.
     'PUT /api/coach/key': async (req) => {
-      const key = String((await body(req)).apiKey ?? '').trim();
-      s().coach.apiKey = key || undefined;
+      const b = await body(req);
+      const provider = b.provider === 'gemini' ? 'gemini' : 'anthropic';
+      const key = String(b.apiKey ?? '').trim();
+      if (provider === 'anthropic') {
+        const first = !coachInfo(s()).providers.anthropic;
+        s().coach.apiKey = key || undefined;
+        if (key && first && !coachInfo(s()).providers.gemini) s().coach.provider = 'anthropic';
+        return { ok: true };
+      }
+      if (!key) {
+        s().coach.geminiKey = undefined; s().coach.geminiModel = undefined;
+        if (s().coach.provider === 'gemini') s().coach.provider = undefined;
+        return { ok: true };
+      }
+      let models;
+      try { models = await listModels(key); }
+      catch (e) {
+        if (e instanceof GeminiError && [400, 401, 403].includes(e.status)) throw new HttpError(400, 'Google rejected that key. Create one at aistudio.google.com/apikey and paste it again.');
+        throw new HttpError(502, e instanceof GeminiError ? e.message : 'Could not check the key with Google.');
+      }
+      if (!models.length) throw new HttpError(400, 'That key works but has no Gemini chat models available.');
+      s().coach.geminiKey = key;
+      if (!models.some((m) => m.id === s().coach.geminiModel)) s().coach.geminiModel = pickModel(models);
+      s().coach.provider = 'gemini';
+      return { ok: true, model: s().coach.geminiModel, models };
+    },
+    'PUT /api/coach/provider': async (req) => {
+      const provider: unknown = (await body(req)).provider;
+      if (provider !== 'anthropic' && provider !== 'gemini') throw new HttpError(400, 'Unknown provider');
+      if (!coachInfo(s()).providers[provider]) throw new HttpError(400, `Add a ${provider === 'gemini' ? 'Gemini' : 'Claude'} API key first.`);
+      s().coach.provider = provider;
       return { ok: true };
+    },
+    'PUT /api/coach/model': async (req) => {
+      const model = String((await body(req)).model ?? '').trim();
+      if (!/^[\w.\-]{3,80}$/.test(model)) throw new HttpError(400, 'Invalid model name');
+      s().coach.geminiModel = model;
+      return { ok: true };
+    },
+    // The Gemini models this key can use, for the model picker.
+    'GET /api/coach/models': async () => {
+      const key = geminiKeyOf(s());
+      if (!key) throw new HttpError(400, 'Add a Gemini API key first.');
+      try { return { models: await listModels(key), selected: s().coach.geminiModel ?? null }; }
+      catch (e) { throw new HttpError(502, e instanceof GeminiError ? e.message : 'Could not list models.'); }
     },
 
     'PUT /api/profile': async (req) => {

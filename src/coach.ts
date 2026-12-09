@@ -2,6 +2,7 @@
 // The conversation is stored server-side and replayed append-only (thinking blocks included),
 // so the API key and raw message history never reach the browser.
 import type Anthropic from '@anthropic-ai/sdk';
+import { functionDeclarations, generate as geminiGenerate, generationConfigFor, GeminiError, listModels, pickModel, type GContent, type GPart } from './gemini.ts';
 import { addDays, diffDays, DAY_NAMES, dow, mondayOf } from './engine/dates.ts';
 import { assessReadiness } from './engine/readiness.ts';
 import { summarizeHistory } from './engine/history.ts';
@@ -111,7 +112,7 @@ const line = (x: Session) =>
   `${dayName(x.date)} | id ${x.id} | ${x.sport} | ${x.workout.name} | ${hm(x.workout.durationMin)} | ${x.workout.tss} TSS | ${x.role}${x.workout.hard ? ', hard' : ''} | ${x.status}${x.locked ? ', pinned' : ''}${x.actual ? ` | done: ${hm(x.actual.durationMin ?? 0)}, ${x.actual.tss ?? 0} TSS` : ''}`;
 
 /** The per-turn snapshot of the athlete's situation, prepended to their message. */
-export function coachContext(s: State, today: string): string {
+function coachContextLines(s: State, today: string): string[] {
   const p = s.profile;
   const z = zoneTable(p);
   const out: string[] = [`Today: ${dayName(today)}`];
@@ -181,7 +182,17 @@ export function coachContext(s: State, today: string): string {
     const recent = s.activities.filter((a) => a.date >= addDays(today, -10));
     if (recent.length) out.push(`Last 10 days: ${recent.map((a) => `${a.date} ${a.sport} "${a.name}" ${hm(a.durationMin)}${a.distanceKm ? ` ${a.distanceKm} km` : ''} ${a.tss} TSS${a.np ? ` NP ${Math.round(a.np)} W` : ''}${a.avgHr ? ` HR ${Math.round(a.avgHr)}` : ''}`).join('; ')}`);
   } else out.push('Training history: nothing imported from Intervals.icu yet.');
-  return out.join('\n');
+  return out;
+}
+
+// Lines that only change when the athlete edits their profile, settings or goals. A provider that
+// caches the start of the prompt (Gemini's implicit caching) benefits from these coming first and
+// staying identical from one message to the next; everything that moves day to day follows.
+const STABLE = /^(Athlete:|Thresholds:|Zones —|Settings:|Return to training:|Daily time limits|Fixed by the athlete|Date exceptions|Goals:)/;
+export function coachContext(s: State, today: string): string { return coachContextLines(s, today).join('\n'); }
+export function coachContextParts(s: State, today: string): { stable: string; live: string } {
+  const lines = coachContextLines(s, today);
+  return { stable: lines.filter((l) => STABLE.test(l)).join('\n'), live: lines.filter((l) => !STABLE.test(l)).join('\n') };
 }
 
 /** Run one tool call against the state. Returns the text result; records user-visible changes. */
@@ -280,6 +291,33 @@ export function runTool(s: State, today: string, name: string, input: any, chang
   }
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Provider selection: Claude (Anthropic key) or Gemini (Google AI Studio key)
+// ---------------------------------------------------------------------------------------------
+export type Provider = 'anthropic' | 'gemini';
+export const geminiKeyOf = (s: State) => s.coach.geminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+const claudeConfigured = (s: State) => !!(s.coach.apiKey || process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+
+/** The provider that answers: the athlete's choice if it has a key, otherwise whichever one does. */
+export function activeProvider(s: State): Provider {
+  const want = s.coach.provider;
+  if (want === 'gemini' && geminiKeyOf(s)) return 'gemini';
+  if (want === 'anthropic' && claudeConfigured(s)) return 'anthropic';
+  if (claudeConfigured(s)) return 'anthropic';
+  if (geminiKeyOf(s)) return 'gemini';
+  return want ?? 'anthropic';
+}
+export const coachConfigured = (s: State) => (activeProvider(s) === 'gemini' ? !!geminiKeyOf(s) : claudeConfigured(s));
+export function coachInfo(s: State) {
+  const provider = activeProvider(s);
+  return {
+    provider, configured: coachConfigured(s), label: provider === 'gemini' ? 'Gemini' : 'Claude',
+    model: provider === 'gemini' ? s.coach.geminiModel || process.env.GEMINI_MODEL || 'chosen automatically' : COACH_MODEL,
+    providers: { anthropic: claudeConfigured(s), gemini: !!geminiKeyOf(s) },
+  };
+}
+
 let sdk: typeof import('@anthropic-ai/sdk') | undefined;
 async function client(apiKey?: string): Promise<Anthropic> {
   try { sdk ??= await import('@anthropic-ai/sdk'); } catch { throw new CoachError(500, 'The Claude SDK is not installed. Run `npm install` in the project folder and restart.'); }
@@ -287,29 +325,132 @@ async function client(apiKey?: string): Promise<Anthropic> {
   return apiKey ? new sdk.default({ apiKey }) : new sdk.default();
 }
 
-export const coachConfigured = (s: State) => !!(s.coach.apiKey || process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
-
 /** The conversation as the UI shows it: athlete and coach text only, without context blocks or tool traffic. */
 export function chatView(s: State) {
   const out: { role: 'user' | 'assistant'; text: string }[] = [];
-  for (const m of s.coach.messages as Anthropic.Beta.BetaMessageParam[]) {
-    if (typeof m.content === 'string') { out.push({ role: m.role as 'user' | 'assistant', text: m.content }); continue; }
-    const text = (m.content ?? []).flatMap((b) => (b.type === 'text' ? [b.text] : []))
-      .filter((t) => !t.startsWith('<context>')).join('\n').trim();
-    if (!text) continue;
+  const add = (role: 'user' | 'assistant', text: string) => {
+    if (!text) return;
     const last = out.at(-1);
-    if (m.role === 'assistant' && last?.role === 'assistant') last.text += `\n\n${text}`;
-    else out.push({ role: m.role as 'user' | 'assistant', text });
+    if (role === 'assistant' && last?.role === 'assistant') last.text += `\n\n${text}`;
+    else out.push({ role, text });
+  };
+  if (activeProvider(s) === 'gemini') {
+    for (const m of (s.coach.geminiMessages ?? []) as GContent[]) {
+      const text = m.parts.flatMap((p) => (typeof p.text === 'string' && !p.thought ? [p.text] : [])).filter((t) => !t.startsWith('<context>')).join('\n').trim();
+      add(m.role === 'model' ? 'assistant' : 'user', text);
+    }
+    return out;
+  }
+  for (const m of s.coach.messages as Anthropic.Beta.BetaMessageParam[]) {
+    if (typeof m.content === 'string') { add(m.role as 'user' | 'assistant', m.content); continue; }
+    add(m.role as 'user' | 'assistant', (m.content ?? []).flatMap((b) => (b.type === 'text' ? [b.text] : [])).filter((t) => !t.startsWith('<context>')).join('\n').trim());
   }
   return out;
 }
 
-/** Send one athlete message, let Claude use tools until it is done, and return its reply. */
 /**
+ * Send one athlete message, let the coach use tools until it is done, and return its reply.
  * @param onText when given, the reply is streamed and each piece of text is passed on as it arrives
  */
 export async function coachTurn(s: State, today: string, message: string, onText?: (text: string) => void): Promise<{ reply: string; changes: string[] }> {
-  if (!coachConfigured(s)) throw new CoachError(400, 'Add your Anthropic API key under Connect to use the coach.');
+  if (!coachConfigured(s)) throw new CoachError(400, activeProvider(s) === 'gemini' ? 'Add your Gemini API key under Connect to use the coach.' : 'Add an API key (Anthropic or Gemini) under Connect to use the coach.');
+  return activeProvider(s) === 'gemini' ? coachTurnGemini(s, today, message, onText) : coachTurnClaude(s, today, message, onText);
+}
+
+/** Clear the active provider's conversation. */
+export function resetConversation(s: State): void {
+  if (activeProvider(s) === 'gemini') s.coach.geminiMessages = []; else s.coach.messages = [];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gemini
+// ---------------------------------------------------------------------------------------------
+const GEMINI_TOOLS = [{ functionDeclarations: functionDeclarations(TOOLS as unknown as { name: string; description?: string; input_schema: unknown }[]) }];
+const NOT_ANSWERED: Record<string, string> = {
+  SAFETY: 'I can’t help with that request.', PROHIBITED_CONTENT: 'I can’t help with that request.', BLOCKLIST: 'I can’t help with that request.', SPII: 'I can’t help with that request.',
+  RECITATION: '(Gemini blocked that reply as too close to existing text — rephrase and try again.)', OTHER: '(Gemini stopped without a reply — try again.)',
+};
+
+export function geminiError(e: GeminiError): CoachError {
+  const m = e.message;
+  if (e.status === 0) return new CoachError(502, m);
+  if ((e.status === 400 && /api key/i.test(m)) || e.status === 401) return new CoachError(502, 'Google rejected the Gemini API key. Check it under Connect.');
+  if (e.status === 403) return new CoachError(502, /location|region|country/i.test(m) ? 'Gemini is not available from this region with this key.' : 'Google rejected the Gemini API key or it lacks permission. Check it under Connect.');
+  if (e.status === 404) return new CoachError(502, 'That Gemini model is not available to this key. Choose another under Connect.');
+  if (e.status === 429) return new CoachError(502, 'Gemini is rate-limiting this key or its quota is used up. Wait a moment, or check your quota in AI Studio.');
+  if (e.status >= 500) return new CoachError(502, 'Gemini is overloaded or unavailable right now. Try again in a moment.');
+  return new CoachError(502, `Gemini API error ${e.status}: ${m}`);
+}
+
+/** Keep the replayed history bounded: drop the oldest finished exchanges, always starting at an athlete message. */
+function trimGemini(contents: GContent[]) {
+  const MAX = 80;
+  while (contents.length > MAX) {
+    const i = contents.findIndex((c, k) => k > 0 && c.role === 'user' && c.parts.some((p) => typeof p.text === 'string') && !c.parts.some((p) => p.functionResponse));
+    if (i < 0) break;
+    contents.splice(0, i);
+  }
+}
+
+async function coachTurnGemini(s: State, today: string, message: string, onText?: (text: string) => void): Promise<{ reply: string; changes: string[] }> {
+  const key = geminiKeyOf(s);
+  const contents = (s.coach.geminiMessages ??= []) as GContent[];
+  trimGemini(contents);
+  const start = contents.length;
+  const changes: string[] = [];
+  const texts: string[] = [];
+  try {
+    let model = s.coach.geminiModel || process.env.GEMINI_MODEL || '';
+    if (!model) {
+      model = pickModel(await listModels(key)) ?? '';
+      if (!model) throw new CoachError(502, 'This Gemini key has no chat models available.');
+      s.coach.geminiModel = model;
+    }
+    // Unchanging text first (rules, then the athlete's profile), what changes daily at the end, so the start can be cached.
+    const ctx = coachContextParts(s, today);
+    const system = `${SYSTEM}\n\n<athlete_profile>\n${ctx.stable}\n</athlete_profile>`;
+    contents.push({ role: 'user', parts: [{ text: `<context>\n${ctx.live}\n</context>` }, { text: message }] });
+    for (let turn = 0; turn < MAX_TURNS; turn++) {
+      let streamed = false;
+      const res = await geminiGenerate(key, model, {
+        systemInstruction: { parts: [{ text: system }] },
+        contents,
+        tools: GEMINI_TOOLS,
+        generationConfig: generationConfigFor(model),
+      }, onText && ((t) => { onText(!streamed && texts.length ? `\n\n${t}` : t); streamed = true; }));
+      if (res.blockReason) { texts.push(NOT_ANSWERED.SAFETY); break; }
+      if (!res.content) { texts.push(NOT_ANSWERED[res.finishReason ?? ''] ?? '(No reply.)'); break; }
+      // The model's parts go back exactly as received, thought signatures included.
+      contents.push(res.content);
+      for (const p of res.content.parts) if (typeof p.text === 'string' && !p.thought && p.text.trim()) texts.push(p.text.trim());
+      const calls = res.content.parts.filter((p): p is GPart & { functionCall: NonNullable<GPart['functionCall']> } => !!p.functionCall);
+      if (!calls.length) { if (res.finishReason === 'MAX_TOKENS') texts.push('(The answer was cut off for length — ask me to continue.)'); break; }
+      const answers: GPart[] = calls.map((c) => {
+        const base = { name: c.functionCall.name, ...(c.functionCall.id ? { id: c.functionCall.id } : {}) };
+        try { return { functionResponse: { ...base, response: { result: runTool(s, today, c.functionCall.name, c.functionCall.args ?? {}, changes) } } }; }
+        catch (e: any) { return { functionResponse: { ...base, response: { error: String(e?.message ?? e) } } }; }
+      });
+      contents.push({ role: 'user', parts: answers });
+    }
+  } catch (e) {
+    // Drop the failed exchange unless a tool already changed the plan, so the history stays a valid transcript.
+    if (!changes.length) contents.length = start;
+    else if (contents.at(-1)?.role === 'user') contents.push({ role: 'model', parts: [{ text: '(The connection to Gemini was lost before I could finish.)' }] });
+    if (e instanceof GeminiError) throw geminiError(e);
+    throw e;
+  }
+  // Close the transcript if it ends on a tool result (turn limit, or the reply was blocked); roll back if nothing changed.
+  if (contents.at(-1)?.role === 'user') {
+    if (changes.length) contents.push({ role: 'model', parts: [{ text: '(Stopped before finishing — tell me if you want me to continue.)' }] });
+    else contents.length = start;
+  }
+  return { reply: texts.join('\n\n') || (changes.length ? 'Done.' : '(No reply.)'), changes };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Claude
+// ---------------------------------------------------------------------------------------------
+async function coachTurnClaude(s: State, today: string, message: string, onText?: (text: string) => void): Promise<{ reply: string; changes: string[] }> {
   const anthropic = await client(s.coach.apiKey);
   const { APIError, AuthenticationError, RateLimitError, APIConnectionError, PermissionDeniedError } = sdk!;
   const messages = s.coach.messages as Anthropic.Beta.BetaMessageParam[];

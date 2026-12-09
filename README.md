@@ -41,7 +41,8 @@ and the Today page walks a new install through these steps.
 | `HOST` | `127.0.0.1` | Bind address. Anything non-local requires `APP_PASSWORD` |
 | `APP_PASSWORD` | – | Enables HTTP Basic auth (any username) — set it if you host this for phone access, and put it behind HTTPS |
 | `DATA_DIR` | `./data` | Where `state.json` lives |
-| `ANTHROPIC_API_KEY` | – | Alternative to entering the coach's API key in the app |
+| `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` | – | Alternatives to entering a coach key in the app |
+| `GEMINI_MODEL` | chosen from your key's list | Pin the Gemini model |
 | `COACH_MODEL` | `claude-opus-5-5` | Claude model used by the coach |
 
 All data, including the Intervals.icu and Anthropic API keys, stays in `data/state.json` on the
@@ -163,8 +164,16 @@ build or Fly deploy in the test suite; the server, authentication and persistenc
   click, keep the plan as is, or switch on automatic application in Profile.
 - **Closed loop** — completed activities are matched to planned sessions; each re-plan starts from
   the fitness you actually have, so missed training is never "made up" by cramming.
-- **AI coach** — a streaming Claude-backed chat that sees your profile, season, upcoming sessions, readiness
-  and training history. Ask why a session is there or how to execute it, or tell it what to change:
+- **AI coach** — a streaming chat backed by Claude (Anthropic key) or Gemini (Google AI Studio key),
+  chosen under Setup → Connect; each keeps its own conversation. A pasted Gemini key is checked with
+  Google first; the app then offers the models that key can use and defaults to `gemini-4-neon`
+  (then `gemini-4-carbon`, then `gemini-4-hydrogen`; the deprecated Argon is never picked). Gemini 4
+  models run with a high thinking level and a 32k output limit, no sampling parameters are sent, and
+  the unchanging athlete profile sits at the start of the system prompt so it can be cached. Set
+  `GEMINI_API_KEY` (e.g. `fly secrets set GEMINI_API_KEY=…`) instead of pasting a key if you prefer.
+  Gemini is called over its plain REST API with the conversation stored here (not Google's
+  server-side Interactions state), so history, undo and replay stay under your control. The coach
+  sees your profile, season, upcoming sessions, readiness and training history. Ask why a session is there or how to execute it, or tell it what to change:
   it can move, replace, add, skip and delete sessions, set availability for specific dates and
   re-plan. Changes are pinned and listed back to you; nothing reaches your devices until you push.
 - **Training history** — the first sync imports every activity back to your first one (later syncs
@@ -226,7 +235,9 @@ The training rationale and references are on the app's **Method** page.
 - Activities that reached Intervals.icu **via Strava** are withheld by its API (Strava's terms), so
   they cannot be imported; the app counts them and tells you. Connect Garmin / Wahoo / Zwift /
   Apple Health directly to Intervals.icu, or bulk-upload your Strava export there, then re-import.
-- The coach is tested against a local fake of the Claude API, not the live service.
+- The coach is tested against local fakes of the Claude and Gemini APIs, not the live services. The
+  Gemini model names and the Gemini 4 settings come from Google's published lists and the official
+  SDK, and I could not reach Google to confirm them against your key.
 - Split predictions depend on CdA, weight and the fixed race-intensity assumptions in
   `src/engine/course.ts`; calibrate CdA against a past result before trusting the bike split.
 - Rep grading relies on Intervals.icu's interval detection and field names taken from memory of its

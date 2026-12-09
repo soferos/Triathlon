@@ -690,6 +690,36 @@ function vProfile() {
 }
 
 // ---------------- Connect ----------------
+// Which AI answers the coach: Claude (Anthropic key) or Gemini (Google AI Studio key).
+const MODEL_NOTE = { 'gemini-4-neon': 'recommended', 'gemini-4-carbon': 'deepest reasoning, slower', 'gemini-4-hydrogen': 'general purpose', 'gemini-4-argon': 'deprecated' };
+function coachCard() {
+  const C = S.coach, P = C.providers;
+  const claudeKey = h('input', { type: 'password', placeholder: 'sk-ant-…', autocomplete: 'off', 'data-nodraft': '', style: 'min-width:240px' });
+  const geminiKey = h('input', { type: 'password', placeholder: 'AIza…', autocomplete: 'off', 'data-nodraft': '', style: 'min-width:240px' });
+  const choose = (p) => act(() => api('PUT', '/api/coach/provider', { provider: p }), `The coach now uses ${p === 'gemini' ? 'Gemini' : 'Claude'}`);
+  // Gemini model picker, filled from the models this key can use.
+  const gm = draft.gemModels;
+  if (P.gemini && !gm && !draft.gemLoading) { draft.gemLoading = true; api('GET', '/api/coach/models').then((r) => (draft.gemModels = r.models)).catch(() => (draft.gemModels = [])).finally(() => { draft.gemLoading = false; if (view === 'connect') render(); }); }
+  return card('AI coach',
+    h('div', { class: 'row' }, h('span', { class: `pill ${C.configured ? 'good' : ''}` }, C.configured ? `Using ${C.label}` : 'Not set up'), C.configured && h('span', { class: 'muted small' }, `Model: ${C.model}`)),
+    h('p', { style: 'margin-top:8px' }, 'The coach discusses your plan, explains sessions and changes workouts when you ask. Pick which AI answers; each keeps its own conversation. Usage is billed to your own key.'),
+    h('div', { class: 'row', style: 'margin-bottom:10px', role: 'group', 'aria-label': 'Coach provider' }, [['anthropic', 'Claude'], ['gemini', 'Gemini']].map(([id, name]) =>
+      h('button', { class: `chip ${C.provider === id && C.configured ? 'on' : ''}`, 'aria-pressed': C.provider === id && C.configured, disabled: !P[id], title: P[id] ? '' : 'Add a key below first', onclick: () => choose(id) }, `${name}${P[id] ? ' ✓' : ''}`))),
+    h('details', { open: !P.gemini && !P.anthropic || C.provider === 'gemini' }, h('summary', {}, h('b', {}, 'Gemini'), ' (Google AI Studio key)'),
+      h('p', { class: 'muted small', style: 'margin:8px 0' }, 'Create a key at aistudio.google.com/apikey. The key is checked with Google before it is saved, and saving it switches the coach to Gemini.'),
+      h('div', { class: 'row' }, geminiKey, btn('Save Gemini key', () => act(async () => { const r = await api('PUT', '/api/coach/key', { provider: 'gemini', apiKey: geminiKey.value }); draft.gemModels = null; return r; }, 'Gemini key saved — the coach now uses Gemini'), 'primary'),
+        P.gemini && btn('Remove key', () => act(async () => { await api('PUT', '/api/coach/key', { provider: 'gemini', apiKey: '' }); draft.gemModels = null; }, 'Gemini key removed'), 'danger')),
+      P.gemini && gm?.length ? h('div', { style: 'margin-top:10px', 'data-nodraft': '' }, field('Model', h('select', { onchange: (e) => act(() => api('PUT', '/api/coach/model', { model: e.target.value }), 'Model changed') },
+        gm.map((m) => h('option', { value: m.id, selected: m.id === C.model }, `${m.label === m.id ? m.id : `${m.label} (${m.id})`}${MODEL_NOTE[m.id] ? ` — ${MODEL_NOTE[m.id]}` : ''}`)))),
+        h('p', { class: 'muted small', style: 'margin:6px 0 0' }, 'For a coach, accuracy and reasoning matter more than speed or cost: gemini-4-neon is the recommended default, gemini-4-carbon the deepest reasoning for race-pacing models and load diagnostics (slower). Gemini 4 models run with high thinking.')) : null,
+      h('div', { class: 'notice', style: 'margin-top:10px' }, h('b', {}, 'Your data and Google’s terms. '), 'Every coach message includes your plan, thresholds, recent training, recovery numbers and any health note you type. On Google’s free tier (a key from a project without billing), Google may use what you send to improve its products and human reviewers may read it. A key from a Cloud project with billing turned on is treated as paid and is not used that way; users in the EEA, Switzerland and the UK get the paid-style terms either way. Check Google’s current Gemini API terms before relying on this.')),
+    h('details', { style: 'margin-top:8px', open: !P.gemini && !P.anthropic }, h('summary', {}, h('b', {}, 'Claude'), ' (Anthropic key)'),
+      h('p', { class: 'muted small', style: 'margin:8px 0' }, 'Create a key at console.anthropic.com → API keys.'),
+      h('div', { class: 'row' }, claudeKey, btn('Save Claude key', () => act(() => api('PUT', '/api/coach/key', { provider: 'anthropic', apiKey: claudeKey.value }), claudeKey.value ? 'Claude key saved' : 'Key removed'), 'primary'),
+        P.anthropic && btn('Remove key', () => act(() => api('PUT', '/api/coach/key', { provider: 'anthropic', apiKey: '' }), 'Claude key removed'), 'danger'))),
+    h('p', { class: 'muted small', style: 'margin-top:10px' }, 'Keys are stored only in data/state.json on the machine running the app and never sent to the browser. You can instead set ANTHROPIC_API_KEY or GEMINI_API_KEY in the environment (on Fly: `fly secrets set GEMINI_API_KEY=…`).'));
+}
+
 function vConnect() {
   const i = S.intervals;
   const key = h('input', { type: 'password', placeholder: 'API key', autocomplete: 'off', style: 'min-width:260px' });
@@ -710,13 +740,7 @@ function vConnect() {
         : [h('p', {}, 'In Intervals.icu open Settings → Developer Settings, create an API key and paste it here. Your athlete ID is shown on the same page.'),
           h('div', { class: 'row' }, key, id, btn('Connect', () => act(() => api('POST', '/api/intervals/connect', { apiKey: key.value, athleteId: id.value }), (r) => `Connected. ${r.activities} activities synced.`), 'primary')),
           h('p', { class: 'muted small', style: 'margin-top:8px' }, 'The key is stored only on the machine running this app (data/state.json, owner-readable) and is never sent to the browser or anywhere except intervals.icu.')]),
-    card('AI coach (Claude)',
-      h('div', { class: 'row' }, h('span', { class: `pill ${S.coach.configured ? 'good' : ''}` }, S.coach.configured ? 'Ready' : 'Not set up'), h('span', { class: 'muted small' }, `Model: ${S.coach.model}`)),
-      h('p', { style: 'margin-top:8px' }, 'The coach can discuss your plan, explain sessions and change workouts for you. It needs an Anthropic API key (console.anthropic.com → API keys); usage is billed to that key.'),
-      (() => { const k = h('input', { type: 'password', placeholder: 'sk-ant-…', autocomplete: 'off', style: 'min-width:260px' });
-        return h('div', { class: 'row' }, k, btn('Save key', () => act(() => api('PUT', '/api/coach/key', { apiKey: k.value }), k.value ? 'Key saved' : 'Key removed'), 'primary'),
-          S.coach.configured && btn('Remove key', () => act(() => api('PUT', '/api/coach/key', { apiKey: '' }), 'Key removed'), 'danger')); })(),
-      h('p', { class: 'muted small', style: 'margin-top:8px' }, 'Stored only in data/state.json on this machine, never sent to the browser. Alternatively set ANTHROPIC_API_KEY in the environment. Each message sends your plan, thresholds, recent training and readiness to the Claude API.')),
+    coachCard(),
     S.auth?.enabled && card('This device', h('p', {}, 'You stay signed in on this device for 90 days. Changing the password (`fly secrets set APP_PASSWORD=…`) signs every device out.'),
       btn('Sign out of this device', () => fetch('/logout', { method: 'POST' }).then(() => (location.href = '/login')))),
     card('What syncs',
@@ -1037,7 +1061,7 @@ async function sendCoach() {
   if (coach.changes.length && S.undo && S.undo.at !== before) toast('The coach changed your plan.', false, { label: 'Undo', run: doUndo });
 }
 function vCoach() {
-  if (!S.coach.configured) return [page('Coach', 'Talk through your plan with Claude.'), card(null, h('p', {}, 'Add an Anthropic API key to switch the coach on.'), btn('Set up under Connect', () => go('connect'), 'primary'))];
+  if (!S.coach.configured) return [page('Coach', 'Talk through your plan with an AI coach.'), card(null, h('p', {}, 'Add an API key (Claude or Gemini) to switch the coach on.'), btn('Set up under Connect', () => go('connect'), 'primary'))];
   const msgs = [...S.coach.messages, ...(coach.pending ? [{ role: 'user', text: coach.pending }] : [])];
   const ta = h('textarea', { placeholder: 'Ask about the plan, a session, or tell the coach what to change…', value: coach.input, rows: 3,
     oninput: (e) => (coach.input = e.target.value), onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendCoach(); } } });
@@ -1049,7 +1073,7 @@ function vCoach() {
     !coach.pending && coach.changes.length ? h('div', { class: 'notice good' }, h('b', {}, 'Plan changed: '), coach.changes.join(' '), ' ', h('a', { href: '#plan' }, 'View plan'), S.intervals.connected ? ' — push from there to update your devices. ' : ' ', S.undo && h('button', { class: 'btn sm', onclick: doUndo }, 'Undo')) : null);
   setTimeout(() => { log.scrollTop = log.scrollHeight; if (!coach.pending) ta.focus(); });
   return [
-    page('Coach', `Claude (${S.coach.model}) with access to your plan and history.`,
+    page('Coach', `${S.coach.label} (${S.coach.model}) with access to your plan and history.`,
       btn('Weekly debrief', runDebrief), S.coach.messages.length ? btn('New conversation', () => confirm('Clear this conversation?') && act(() => api('DELETE', '/api/coach'), 'Conversation cleared').then(() => (coach.changes = []))) : null),
     h('div', { class: 'card' }, log,
       !msgs.length && h('div', { class: 'row', style: 'margin:10px 0' }, ideas.map((t) => h('button', { class: 'btn sm', onclick: () => { coach.input = t; sendCoach(); } }, t))),
