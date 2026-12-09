@@ -51,6 +51,8 @@ before(async () => {
       res.end();
     };
     if (/blocked please/.test(userText)) return json(200, { promptFeedback: { blockReason: 'SAFETY' } });
+    if (answered && /polarised/.test(JSON.stringify(body.contents))) return reply([{ text: 'Done: polarised intensity from next week.' }]);
+    if (!answered && /Switch me to polarised/.test(userText)) return reply([{ functionCall: { name: 'set_protocol', args: { intensity_model: 'polarised', strength_per_week: 3 }, id: 'call-p' } }]);
     if (answered) return reply([{ text: 'Moved your long ride to Sunday.' }]);
     if (/Move my long ride/.test(userText)) {
       const id = /id (\S+) \| bike \| Long ride/.exec(body.contents[0].parts[0].text ?? last.parts[0].text)?.[1];
@@ -235,4 +237,54 @@ test('Gemini 4 models: high thinking level, no sampling parameters, no thinking 
   assert.equal(a.systemInstruction.parts[0].text, b.systemInstruction.parts[0].text, 'identical system prompt on every message');
   assert.deepEqual(b.contents.slice(0, 2), [a.contents[0], { role: 'model', parts: [{ text: 'It is a rebuild week: frequency first.' }] }], 'history is replayed unchanged, new content only appended');
   assert.equal(b.contents.length, 3);
+});
+
+test('through Gemini the coach changes a plan rule, the following weeks are re-planned, and undo restores it', async () => {
+  await api('PUT', '/api/coach/key', { provider: 'gemini', apiKey: 'g-key' });
+  await api('DELETE', '/api/coach');
+  await api('POST', '/api/plan/generate', {});
+  const before = (await api('GET', '/api/state')).data;
+  assert.equal(before.profile.protocol ?? null, null);
+  gem.requests.length = 0;
+  const r = await api('POST', '/api/coach', { message: 'Switch me to polarised training and three strength sessions a week' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.reply, 'Done: polarised intensity from next week.');
+  assert.ok(r.data.changes.some((c: string) => /Plan rules: defaults .* → polarised intensity, 3 strength sessions\/week/.test(c)));
+  assert.ok(r.data.changes.includes('Re-planned the following weeks with the new settings.'));
+  const toolResult = gem.requests[1].contents.at(-1).parts[0].functionResponse;
+  assert.equal(toolResult.name, 'set_protocol');
+  assert.match(toolResult.response.result, /call replan with scope "week"/);
+  let { data } = await api('GET', '/api/state');
+  assert.deepEqual(data.profile.protocol, { intensityModel: 'polarised', strengthPerWeek: 3 });
+  const week2 = data.sessions.filter((x: any) => x.date >= '2026-11-16' && x.date <= '2026-11-22');
+  assert.equal(week2.filter((x: any) => x.sport === 'strength').length, 3, 'next week has three strength sessions');
+  // (this plan is still in the return-to-training block, which keeps its own gentle intensity under either model)
+  assert.equal(data.undo.label, 'Changes made by the coach');
+  await api('POST', '/api/undo', {});
+  data = (await api('GET', '/api/state')).data;
+  assert.equal(data.profile.protocol ?? null, null, 'the rule is back to its default');
+  assert.equal(data.sessions.filter((x: any) => x.date >= '2026-11-16' && x.date <= '2026-11-22' && x.sport === 'strength').length, 2, 'and the plan was rebuilt to match');
+});
+
+test('every tool schema is valid for Gemini: no empty objects, arrays have items, nothing unsupported', async () => {
+  const { TOOLS } = await import('../src/coach.ts');
+  const { functionDeclarations } = await import('../src/gemini.ts');
+  const decls = functionDeclarations(TOOLS as any);
+  assert.equal(decls.length, 17);
+  const walk = (node: any, path: string) => {
+    if (!node || typeof node !== 'object') return;
+    for (const bad of ['additionalProperties', '$ref', 'oneOf', 'anyOf', 'allOf', 'minimum', 'maximum', 'default']) assert.ok(!(bad in node), `${path}: ${bad} is not supported`);
+    if (Array.isArray(node.type)) assert.fail(`${path}: type unions are not supported`);
+    if (node.type === 'object') assert.ok(node.properties && Object.keys(node.properties).length, `${path}: object schema needs properties`);
+    if (node.type === 'array') assert.ok(node.items, `${path}: array needs items`);
+    for (const [k, v] of Object.entries(node.properties ?? {})) walk(v, `${path}.${k}`);
+    if (node.items) walk(node.items, `${path}[]`);
+  };
+  for (const d of decls) {
+    assert.ok(d.description.length > 20, `${d.name} has a description`);
+    if ('parameters' in d) walk(d.parameters, d.name);
+  }
+  const names = decls.map((d: any) => d.name);
+  for (const n of ['update_settings', 'set_thresholds', 'set_weekly_availability', 'set_protocol', 'set_strength_template', 'set_strength_session', 'set_notes']) assert.ok(names.includes(n), n);
+  assert.equal(new Set(names).size, names.length);
 });

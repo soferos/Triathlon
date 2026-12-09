@@ -46,6 +46,12 @@ export interface Profile {
   autoAdapt: boolean;
   /** Which Intervals.icu fields feed the readiness check; 'auto' prefers the overnight ones when the watch provides them */
   recovery?: RecoveryPrefs;
+  /** How the plan is built: the rules an athlete or the coach can change. Unset = the defaults. */
+  protocol?: Protocol;
+  /** Standing preferences and constraints the coach should always keep in mind */
+  coachNotes?: string;
+  /** A customised strength session replacing the built-in exercises for every strength session */
+  strengthTemplate?: { A?: Exercise[]; B?: Exercise[] };
 }
 
 export interface DayAvailability {
@@ -273,3 +279,18 @@ export interface Activity {
 }
 
 export interface RecoveryPrefs { rhr: 'auto' | 'resting' | 'sleeping'; hrv: 'auto' | 'rmssd' | 'sdnn' }
+
+export type StrengthBlockId = 'adaptation' | 'max' | 'power' | 'maintenance';
+export interface Protocol {
+  /** pyramidal (default): sweet spot and threshold work in base and build. polarised: easy or VO2max, nothing in between. */
+  intensityModel?: 'pyramidal' | 'polarised';
+  /** Most hard sessions (not counting tests, races and bricks) in a loading week */
+  qualityPerWeek?: number;
+  strengthPerWeek?: number;
+  /** Force one strength block instead of following the phase */
+  strengthBlock?: StrengthBlockId;
+  taperWeeks?: number;
+  longRideMaxMin?: number;
+  longRunMaxMin?: number;
+  swimsPerWeek?: number;
+}

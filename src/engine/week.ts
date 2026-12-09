@@ -116,6 +116,9 @@ function layout(week: SeasonWeek, profile: Profile, availability: Availability, 
   let total = hours * 60;
   const poolDays = days.filter((x) => x.pool && !x.blocked && x.cap >= 30).length;
   let nStrength = phase === 'race' ? 0 : phase === 'specific' || phase === 'taper' || easyWeek ? 1 : hours < 7 ? 1 : 2;
+  const proto = p.protocol ?? {};
+  // A chosen strength frequency applies in loading weeks; specific, taper and recovery weeks keep it lighter and race week has none.
+  if (proto.strengthPerWeek != null && phase !== 'race') nStrength = Math.min(proto.strengthPerWeek, phase === 'specific' ? 2 : phase === 'taper' || easyWeek ? 1 : 3);
   if (phase === 'taper' && week.loadIdx === 0 && d === 'sprint') nStrength = 0;
   const strengthMin = phase === 'specific' || phase === 'taper' ? 35 : 45;
   total -= nStrength * strengthMin;
@@ -145,6 +148,7 @@ function layout(week: SeasonWeek, profile: Profile, availability: Availability, 
   // Fixed swim days are commitments (squad, lane booking): swim on each of them in normal training weeks.
   const fixedSwim = !!fx.swim?.length && phase !== 'race' && phase !== 'transition' && !duathlon;
   if (fixedSwim) nSwim = Math.min(poolDays, 5);
+  else if (proto.swimsPerWeek != null && phase !== 'race' && phase !== 'transition' && !duathlon && poolDays > 0) nSwim = Math.min(poolDays, proto.swimsPerWeek);
   if (poolDays === 0 && nSwim === 0 && duathlon) { fr += fs; fs = 0; }
   else if (poolDays === 0) {
     nSwim = 0;
@@ -162,8 +166,9 @@ function layout(week: SeasonWeek, profile: Profile, availability: Availability, 
   const add = (sport: Sport, role: Role, label: string, hard: boolean, w: number, min: number, max: number, make: Spec['make'], x: Partial<Spec> = {}) =>
     specs.push({ sport, role, label, hard, w, min, max, make, dur: 0, ...x });
 
-  const longRideMax = phase === 'rebuild' ? 150 : phase === 'taper' ? LONG_RIDE_MAX[d] * 0.6 : LONG_RIDE_MAX[d];
-  const longRunMax = phase === 'rebuild' ? 75 : phase === 'taper' ? LONG_RUN_MAX[d] * 0.65 : LONG_RUN_MAX[d];
+  const rideCap = proto.longRideMaxMin ?? LONG_RIDE_MAX[d], runCap = proto.longRunMaxMin ?? LONG_RUN_MAX[d];
+  const longRideMax = phase === 'rebuild' ? Math.min(150, rideCap) : phase === 'taper' ? rideCap * 0.6 : rideCap;
+  const longRunMax = phase === 'rebuild' ? Math.min(75, runCap) : phase === 'taper' ? runCap * 0.65 : runCap;
   const longCourse = d === 'half' || d === 'full';
   const altWeek = lvl % 2 === 1;
   // Hard sessions allowed this week (rebuild introduces intensity gradually).
@@ -254,6 +259,31 @@ function layout(week: SeasonWeek, profile: Profile, availability: Availability, 
     } else {
       add('swim', 'easy', 'Swim technique', false, 1, 30, 60, (m) => swim.technique(m, lvl, p));
     }
+  }
+
+  // ---- the athlete's intensity model and quality cap ----
+  const EASY: Record<string, Pick<Spec, 'label' | 'w' | 'min' | 'max' | 'make'>> = {
+    bike: { label: 'Endurance', w: 1, min: 45, max: 90, make: (m) => bike.endurance(m, 0, p) },
+    run: { label: 'Easy run', w: 1, min: 30, max: 60, make: (m) => run.easy(m, 0, p) },
+    swim: { label: 'Swim technique', w: 1, min: 30, max: 60, make: (m) => swim.technique(m, lvl, p) },
+  };
+  const toEasy = (sp: Spec) => Object.assign(sp, EASY[sp.sport], { role: 'easy' as Role, hard: false });
+  // Polarised: no sweet-spot, threshold or tempo work — the hard session is VO2max (or speed in the pool), one per sport per week.
+  // The rebuild block and the taper keep their own gentler intensity, and race-specific work stays.
+  if (proto.intensityModel === 'polarised' && !easyWeek && phase !== 'race' && phase !== 'rebuild' && phase !== 'taper') {
+    const HARD: Record<string, Pick<Spec, 'label' | 'w' | 'min' | 'max' | 'make'>> = {
+      bike: { label: 'VO2max', w: 1.3, min: 60, max: 80, make: (m) => bike.vo2(m, L('bike.vo2'), p) },
+      run: { label: 'VO2max', w: 1.3, min: 55, max: 70, make: (m) => run.vo2(m, L('run.vo2'), p) },
+      swim: { label: 'Swim speed', w: 1, min: 35, max: 60, make: (m) => swim.speed(m, lvl, p) },
+    };
+    for (const sp of specs) if (sp.role === 'key' && sp.hard && /^(Sweet spot|Threshold|Tempo|CSS threshold)/.test(sp.label)) Object.assign(sp, HARD[sp.sport]);
+    const seen = new Set<string>();
+    for (const sp of specs) if (sp.role === 'key' && sp.hard && /^(VO2max|VO2 touch|Swim speed)/.test(sp.label)) { if (seen.has(sp.sport)) toEasy(sp); else seen.add(sp.sport); }
+  }
+  // Cap on hard sessions: the swim goes first, then the run, then the bike.
+  if (proto.qualityPerWeek != null && phase !== 'race') {
+    const hardKeys = () => specs.filter((sp) => sp.role === 'key' && sp.hard).length;
+    for (let i = specs.length - 1; i >= 0 && hardKeys() > proto.qualityPerWeek; i--) if (specs[i].role === 'key' && specs[i].hard) toEasy(specs[i]);
   }
 
   // A B/C race replaces a key session of the week rather than being stacked on top.
@@ -379,7 +409,7 @@ function layout(week: SeasonWeek, profile: Profile, availability: Availability, 
   ]);
 
   // --- strength: consolidate onto a hard day when possible, never the day before a key run or race ---
-  const block = strengthBlockFor(phase, lvl, comeback);
+  const block = proto.strengthBlock ?? strengthBlockFor(phase, lvl, comeback);
   for (let k = 0; k < nStrength; k++) {
     let best = -1, bestScore = -Infinity;
     for (let i = 0; i < 7; i++) {
@@ -403,7 +433,7 @@ function layout(week: SeasonWeek, profile: Profile, availability: Availability, 
       warnings.push(`No suitable day for strength session ${k + 1}${p.strengthEquipment === 'gym' ? ' — mark gym access on more days' : ''}.`);
       break;
     }
-    const variant = k === 0 ? 'A' : 'B';
+    const variant = k % 2 === 0 ? 'A' : 'B';
     const dur = Math.max(30, Math.min(strengthMin, Math.floor((days[best].cap - days[best].used) / 5) * 5));
     put({ sport: 'strength', role: 'strength', hard: false, w: 0, min: 30, max: 60, dur, label: 'Strength', make: (m) => strengthWorkout(block, variant, p, m) }, best);
   }

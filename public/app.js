@@ -644,6 +644,8 @@ function vStrength() {
 
 // ---------------- Profile ----------------
 // ---------------- Profile ----------------
+// A number that may be left automatic (blank).
+const protoNum = (obj, key, lo, hi) => h('input', { type: 'number', min: lo, max: hi, step: 1, placeholder: 'Auto', value: obj[key] ?? '', oninput: (e) => { if (e.target.value === '') delete obj[key]; else obj[key] = +e.target.value; } });
 function vProfile() {
   const p = draft.profile ??= structuredClone(S.profile);
   savers.profile = () => saveAndReplan('PUT', '/api/profile', p, 'Profile saved.').then(() => { discard('profile'); render(); });
@@ -674,6 +676,15 @@ function vProfile() {
       h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: p.restDay, onchange: (e) => (p.restDay = e.target.checked) }), 'Protect one full rest day per week'),
       h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: p.autoAdapt, onchange: (e) => (p.autoAdapt = e.target.checked) }), 'Apply suggested adjustments automatically after each sync')),
       S.ctl != null && h('p', { class: 'muted small', style: 'margin-top:10px' }, `Starting fitness is taken from Intervals.icu (CTL ${S.ctl.toFixed(0)}), not from the hours above.`)),
+    card('Training protocol', h('p', { class: 'muted small' }, 'The rules the plan is built with. Leave a field on Automatic to use the default. You can also ask the coach to change these in plain language; every change it makes can be undone.'),
+      h('div', { class: 'form' },
+        field('Intensity model', sel(p.protocol ??= {}, 'intensityModel', { '': 'Automatic (pyramidal)', pyramidal: 'Pyramidal: sweet spot and threshold', polarised: 'Polarised: easy or VO2max only' })),
+        field('Hard sessions per week (most)', protoNum(p.protocol, 'qualityPerWeek', 1, 4)), field('Strength sessions per week', protoNum(p.protocol, 'strengthPerWeek', 0, 3)),
+        field('Strength block', sel(p.protocol, 'strengthBlock', { '': 'Automatic (follows the phase)', adaptation: 'Adaptation', max: 'Maximal strength', power: 'Power', maintenance: 'Maintenance' })),
+        field('Taper (weeks)', protoNum(p.protocol, 'taperWeeks', 0, 3)), field('Swims per week', protoNum(p.protocol, 'swimsPerWeek', 1, 5)),
+        field('Longest ride (min)', protoNum(p.protocol, 'longRideMaxMin', 60, 480)), field('Longest run (min)', protoNum(p.protocol, 'longRunMaxMin', 40, 240))),
+      field('Standing notes for the coach', h('textarea', { rows: 3, maxlength: 1500, placeholder: 'Lasting preferences or constraints, e.g. “no running on consecutive days; left knee: no downhill”', value: p.coachNotes ?? '', oninput: (e) => (p.coachNotes = e.target.value) })),
+      S.profile.strengthTemplate && h('div', { class: 'notice info', style: 'margin-top:10px' }, 'A customised strength session is in use for ', ['A', 'B'].filter((v) => S.profile.strengthTemplate[v]).join(' and '), '. ', btn('Back to the built-in programme', () => saveAndReplan('PUT', '/api/profile', { ...p, strengthTemplate: null }, 'Strength programme reset.').then(() => { discard('profile'); render(); }), 'sm'))),
     card('Recovery data', h('div', { class: 'form' },
       field('Resting heart rate from', sel(p.recovery ??= { rhr: 'auto', hrv: 'auto' }, 'rhr', { auto: 'Automatic (overnight if available)', sleeping: 'Average HR while asleep', resting: 'Daily resting HR' })),
       field('HRV measured as', sel(p.recovery, 'hrv', { auto: 'Automatic (rMSSD, else SDNN)', rmssd: 'rMSSD (most watches overnight)', sdnn: 'SDNN (Apple Health)' }))),

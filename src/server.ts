@@ -14,6 +14,7 @@ import { Intervals, IntervalsError, racesFrom, thresholdsFrom } from './interval
 import type { Session } from './engine/types.ts';
 import { activeProvider, chatView, coachConfigured, coachInfo, CoachError, coachTurn, DEBRIEF_PROMPT, geminiKeyOf, resetConversation } from './coach.ts';
 import { GeminiError, listModels, pickModel } from './gemini.ts';
+import { normalizeProtocol } from './engine/protocol.ts';
 
 const ROOT = join(import.meta.dirname, '..');
 const PUBLIC = join(ROOT, 'public');
@@ -287,6 +288,10 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
         strengthEquipment: pickOf(b.strengthEquipment, ['gym', 'home'], p.strengthEquipment),
         autoThresholds: b.autoThresholds === undefined ? p.autoThresholds : !!b.autoThresholds,
         autoAdapt: b.autoAdapt === undefined ? p.autoAdapt : !!b.autoAdapt,
+        // The plan's rules, the coach's standing notes and any customised strength session; the last is only ever reset (null) from here.
+        protocol: b.protocol === undefined ? p.protocol : normalizeProtocol(b.protocol),
+        coachNotes: b.coachNotes === undefined ? p.coachNotes : String(b.coachNotes ?? '').trim().slice(0, 1500) || undefined,
+        strengthTemplate: b.strengthTemplate === null ? undefined : p.strengthTemplate,
         recovery: { rhr: pickOf(b.recovery?.rhr, ['auto', 'resting', 'sleeping'], p.recovery?.rhr ?? 'auto'), hrv: pickOf(b.recovery?.hrv, ['auto', 'rmssd', 'sdnn'], p.recovery?.hrv ?? 'auto') },
       };
       recordThresholds(s(), today());
@@ -310,9 +315,11 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
       return previewWeek(s(), today(), { ...parseAvailability(b.availability), overrides: {} }, b.week === 'peak' ? 'peak' : 'next');
     },
     'POST /api/undo': async () => {
-      const label = undo(s());
-      if (!label) throw new HttpError(400, 'Nothing to undo');
-      return { ok: true, label };
+      const r = undo(s());
+      if (!r) throw new HttpError(400, 'Nothing to undo');
+      // Settings were restored: rebuild the season (and unpinned future sessions) to match them.
+      if (r.replan && s().season) generate(s(), today(), 'future');
+      return { ok: true, label: r.label };
     },
 
     'PUT /api/races': async (req) => {

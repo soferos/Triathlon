@@ -78,8 +78,8 @@ export function strengthWorkout(block: StrengthBlock, variant: 'A' | 'B', p: Pro
   return {
     sport: 'strength', code: `strength.${block}.${variant}`, name: `Strength ${variant} · ${info.title}`,
     category: 'strength', hard: false, blocks: [],
-    exercises: lifts(block, variant, p.strengthEquipment === 'gym'),
-    description: `${info.aim} ${info.dosing}`,
+    exercises: p.strengthTemplate?.[variant]?.length ? p.strengthTemplate[variant]!.map((e) => ({ ...e })) : lifts(block, variant, p.strengthEquipment === 'gym'),
+    description: p.strengthTemplate?.[variant]?.length ? 'Your customised strength session. Heavy, controlled, never to failure; the other rules for strength still apply.' : `${info.aim} ${info.dosing}`,
     notes: 'Warm up with 5 min easy cardio and 2 ramp-up sets. Lift after (not before) a key endurance session, ideally 6+ h later, and take 20–30 g protein afterwards.',
     durationMin: dur, tss: Math.round(dur * (block === 'max' || block === 'power' ? 0.55 : 0.4)),
   };

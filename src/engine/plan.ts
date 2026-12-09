@@ -80,7 +80,9 @@ export interface State {
   niggles?: Niggle[];
   debrief?: { week: string; text: string; at: string };
   /** Snapshots taken before plan-changing actions, newest last, for Undo */
-  undo?: { label: string; at: string; sessions: Session[]; overrides: Availability['overrides']; dismissedAdapt: string[]; progress: Record<string, number>; unlinked: string[]; progressLog: NonNullable<State['progressLog']> }[];
+  undo?: { label: string; at: string; sessions: Session[]; overrides: Availability['overrides']; dismissedAdapt: string[]; progress: Record<string, number>; unlinked: string[]; progressLog: NonNullable<State['progressLog']>;
+    /** Settings at the time: the weekly availability pattern and the athlete's profile and protocol (absent in older snapshots) */
+    availability?: Availability; profile?: Profile }[];
 }
 
 export const emptyState = (): State => ({
@@ -147,21 +149,27 @@ export function generate(s: State, today: string, scope: 'future' | 'week' = 'fu
 
 /** Remember the plan as it is now, so the next change can be undone. */
 export function snapshot(s: State, label: string): void {
-  (s.undo ??= []).push({ label, at: new Date().toISOString(), sessions: structuredClone(s.sessions), overrides: structuredClone(s.availability.overrides), dismissedAdapt: [...(s.dismissedAdapt ?? [])], progress: { ...(s.progress ?? {}) }, unlinked: [...(s.unlinked ?? [])], progressLog: structuredClone(s.progressLog ?? []) });
+  (s.undo ??= []).push({ label, at: new Date().toISOString(), sessions: structuredClone(s.sessions), overrides: structuredClone(s.availability.overrides), availability: structuredClone(s.availability), profile: structuredClone(s.profile), dismissedAdapt: [...(s.dismissedAdapt ?? [])], progress: { ...(s.progress ?? {}) }, unlinked: [...(s.unlinked ?? [])], progressLog: structuredClone(s.progressLog ?? []) });
   if (s.undo.length > 10) s.undo.shift();
 }
 /** Drop the newest snapshot when the action it guarded changed nothing. */
 export function discardSnapshot(s: State): void { s.undo?.pop(); }
-export function undo(s: State): string | null {
+/**
+ * Restore the state before the last change. When that change altered settings or availability the
+ * caller should regenerate the plan (replan = true), so the season matches the restored settings.
+ */
+export function undo(s: State): { label: string; replan: boolean } | null {
   const snap = s.undo?.pop();
   if (!snap) return null;
+  const before = JSON.stringify([s.profile, s.availability.days, s.availability.fixed]);
   s.sessions = snap.sessions;
-  s.availability.overrides = snap.overrides;
+  if (snap.availability) s.availability = snap.availability; else s.availability.overrides = snap.overrides;
+  if (snap.profile) s.profile = snap.profile;
   s.dismissedAdapt = snap.dismissedAdapt;
   s.progress = snap.progress;
   s.unlinked = snap.unlinked;
   s.progressLog = snap.progressLog;
-  return snap.label;
+  return { label: snap.label, replan: JSON.stringify([s.profile, s.availability.days, s.availability.fixed]) !== before };
 }
 
 /** A session's identity as far as a device is concerned: when it is and what it contains. */

@@ -176,6 +176,17 @@ build or Fly deploy in the test suite; the server, authentication and persistenc
   sees your profile, season, upcoming sessions, readiness and training history. Ask why a session is there or how to execute it, or tell it what to change:
   it can move, replace, add, skip and delete sessions, set availability for specific dates and
   re-plan. Changes are pinned and listed back to you; nothing reaches your devices until you push.
+- **The coach can change how the plan is built** — not just individual sessions. Ask in plain
+  language and it can change your settings (progression rate, recovery cycle, limiter, hours, rest
+  day, strength equipment), record thresholds you tell it, set the usual week (time per weekday, pool
+  and gym, fixed swim / strength / long-ride / long-run / rest days), change the plan's rules, write
+  strength sessions (exercises, sets, loads) for all future strength days or one day, and keep
+  standing notes about you. The rules are real settings in Setup → Profile → Training protocol:
+  pyramidal or polarised intensity, most hard sessions per week, strength sessions per week and
+  block, taper length, long ride and run caps and swims per week. Each change re-plans the following
+  weeks (pinned sessions stay), is reported back, and can be undone, which also restores the
+  settings. The coach takes thresholds, weeks off and the resume date only from what you tell it and
+  cannot end the return-to-training block.
 - **Training history** — the first sync imports every activity back to your first one (later syncs
   refresh the last 60 days): weekly volume by sport, all-time fitness curve, yearly totals, longest
   sessions, and a filterable activity list.

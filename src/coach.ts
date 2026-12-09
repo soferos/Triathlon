@@ -13,6 +13,8 @@ import { analyzeRace, personalModel } from './engine/raceanalysis.ts';
 import { currentCtl, customWorkout, generate, uid, type State } from './engine/plan.ts';
 import { finalize, toIcuText, zoneTable } from './engine/zones.ts';
 import type { Session } from './engine/types.ts';
+import { applyNotes, applyProtocol, applySettings, applyStrengthTemplate, applyThresholds, applyWeeklyAvailability, validateExercises } from './engine/settings.ts';
+import { describeProtocol } from './engine/protocol.ts';
 
 
 
@@ -41,6 +43,13 @@ Changing the plan:
 - When you replace or add a workout, write complete structured steps with a warm-up and cool-down, using the intensity fractions above. Keep to the athlete's available time on that day when it is shown.
 - A change you make is pinned, so automatic re-planning will not undo it. Changes are not sent to Intervals.icu or their watch until they press Push in the Plan view; mention that once after making changes.
 - After changing something, say exactly what changed: which session, which day, and what it is now.
+
+Changing how the plan is built (for lasting changes; for a one-off edit use the session tools above):
+- update_settings (progression rate, recovery cycle, limiter, weekly hours, rest day, strength equipment, target mode, time off), set_thresholds, set_weekly_availability (the usual week: time per weekday, pool and gym, and fixed swim, strength, long-ride, long-run and rest days), set_protocol (the plan's rules: pyramidal or polarised intensity, hard sessions per week, strength sessions per week and block, taper length, long-session caps, swims per week), set_strength_template and set_strength_session (write strength sessions: exercises, sets, loads), and set_notes (standing preferences to remember).
+- These change every future week, so when a request is open-ended say what it will do and what it costs, then do it. If a request cuts against sound training (no strength in a build block, intensity during the return-to-training block, a taper that is too short for the race), say so in a sentence and follow an informed athlete's decision.
+- set_thresholds takes only numbers the athlete gives you or a test result they report: never estimate, round or "adjust" a threshold yourself. Weeks off and the date they resumed also come only from what they say. Do not try to shorten or end the return-to-training block; that decision is theirs in Profile.
+- After a settings change the following weeks are re-planned and the rest of this week is left alone; call replan with scope "week" when they want it applied now. Say what changed and where they can see or undo it: Setup → Profile and Availability show these settings, and every change can be undone.
+- Use set_notes only for lasting preferences or constraints the athlete states, kept short; never for one-off requests. Check the standing notes shown to you before suggesting something they have ruled out.
 
 Health: the app does not know why they took the break. If they describe symptoms that could be cardiac, respiratory, a bone stress injury, or signs of low energy availability, say plainly that a doctor needs to look at it before intensity continues, and adjust the plan conservatively. Otherwise do not lecture about health.
 
@@ -82,7 +91,7 @@ const workoutSchema = {
 };
 const date = { type: 'string', description: 'ISO date, YYYY-MM-DD' };
 
-const TOOLS: Anthropic.Beta.BetaTool[] = [
+export const TOOLS: Anthropic.Beta.BetaTool[] = [
   { name: 'get_sessions', description: 'List planned and completed sessions between two dates, with ids, status, duration, load and (when detail is true) the full step-by-step structure with targets. Use it for weeks outside the snapshot or to read a workout in full before explaining or editing it.',
     input_schema: { type: 'object', properties: { from: date, to: date, detail: { type: 'boolean' } }, required: ['from', 'to'] } },
   { name: 'get_history', description: 'Completed activities imported from Intervals.icu between two dates: per-activity date, sport, name, duration, distance, load, normalised power, average HR and intensity factor, plus weekly totals. History can go back years; ask for the range you need.',
@@ -103,6 +112,44 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
     input_schema: { type: 'object', properties: { date, minutes: { type: 'integer' }, note: { type: 'string' } }, required: ['date', 'minutes'] } },
   { name: 'replan', description: 'Regenerate the plan from current settings. scope "future" rebuilds the weeks after this one; scope "week" also rebuilds the rest of the current week from today. Pinned and completed sessions are always kept.',
     input_schema: { type: 'object', properties: { scope: { type: 'string', enum: ['future', 'week'] } }, required: ['scope'] } },
+  { name: 'update_settings', description: 'Change the athlete’s training settings: progression rate, recovery-week cycle, limiter discipline, weekly hours, protected rest day, strength equipment, how bike and run targets are shown, and the weeks off / date training resumed. Only include what changes. This re-plans the following weeks.',
+    input_schema: { type: 'object', properties: {
+      progression: { type: 'string', enum: ['conservative', 'moderate', 'aggressive', 'learned'], description: 'How fast fitness is built: about 3, 4 or 5 CTL points a week; "learned" uses the rate from their own history.' },
+      recovery_cycle: { type: 'string', enum: ['auto', '3:1', '2:1'], description: 'Weeks of loading before an easy week.' },
+      limiter: { type: 'string', enum: ['none', 'swim', 'bike', 'run'], description: 'The discipline given extra training time.' },
+      max_weekly_hours: { type: 'number', description: '3 to 35.' }, current_weekly_hours: { type: 'number', description: 'Average over the last four weeks, 0 to 35.' },
+      protect_rest_day: { type: 'boolean' }, strength_equipment: { type: 'string', enum: ['gym', 'home'] },
+      bike_targets: { type: 'string', enum: ['power', 'hr'] }, run_targets: { type: 'string', enum: ['power', 'pace', 'hr'] },
+      weeks_off: { type: 'integer', description: 'Weeks off or heavily reduced before returning. Only from what the athlete says.' }, resumed_on: { type: 'string', description: 'YYYY-MM-DD the athlete resumed training. Only from what the athlete says.' },
+    } } },
+  { name: 'set_thresholds', description: 'Record threshold values the athlete has told you or a test result they report: bike FTP, run threshold power, run threshold pace, swim CSS, lactate-threshold heart rates, weight. Every target in the plan is a fraction of these, so never estimate or round them yourself. Re-plans the following weeks.',
+    input_schema: { type: 'object', properties: { ftp: { type: 'number', description: 'Watts.' }, run_power: { type: 'number', description: 'Watts.' }, run_pace_sec_per_km: { type: 'integer', description: 'Seconds per km, e.g. 235 for 3:55/km.' },
+      css_sec_per_100m: { type: 'integer', description: 'Seconds per 100 m.' }, bike_lthr: { type: 'integer' }, run_lthr: { type: 'integer' }, weight_kg: { type: 'number' } } } },
+  { name: 'set_weekly_availability', description: 'Change the usual week: time available per weekday, pool and gym access, and the days the athlete has fixed (swim days, strength days, long ride, long run, rest day). Only include what changes. For one specific date use set_day_availability instead. Re-plans the following weeks.',
+    input_schema: { type: 'object', properties: {
+      days: { type: 'array', description: 'Per-weekday changes.', items: { type: 'object', properties: { day: { type: 'string', enum: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] }, minutes: { type: 'integer', description: 'Time limit in minutes; 0 = unavailable.' }, no_limit: { type: 'boolean', description: 'Remove the time limit.' }, pool: { type: 'boolean' }, gym: { type: 'boolean' } }, required: ['day'] } },
+      fixed: { type: 'object', description: 'Days that are not negotiable. A list replaces the earlier one.', properties: {
+        swim: { type: 'array', items: { type: 'string', enum: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] } }, strength: { type: 'array', items: { type: 'string', enum: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] } },
+        long_ride: { type: 'string', enum: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] }, long_run: { type: 'string', enum: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] }, rest: { type: 'string', enum: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] } } },
+      clear_fixed: { type: 'array', description: 'Fixed-day rules to remove, so the plan chooses again.', items: { type: 'string', enum: ['swim', 'strength', 'long_ride', 'long_run', 'rest'] } },
+    } } },
+  { name: 'set_protocol', description: 'Change the rules the plan is built with, for every future week: pyramidal or polarised intensity, the most hard sessions per week, strength sessions per week and which strength block, taper length, long ride and long run caps, swims per week. Only include what changes; use reset to return a rule to its default. Re-plans the following weeks.',
+    input_schema: { type: 'object', properties: {
+      intensity_model: { type: 'string', enum: ['pyramidal', 'polarised'], description: 'pyramidal: sweet spot and threshold work in base and build (default). polarised: easy or VO2max, nothing in between.' },
+      quality_per_week: { type: 'integer', description: 'Most hard sessions in a loading week (1 to 4); tests, races and bricks are not counted.' },
+      strength_per_week: { type: 'integer', description: '0 to 3. Lighter in specific, taper and recovery weeks, none in race week.' },
+      strength_block: { type: 'string', enum: ['adaptation', 'max', 'power', 'maintenance'], description: 'Force one strength block instead of following the phase.' },
+      taper_weeks: { type: 'integer', description: '0 to 3.' }, long_ride_max_minutes: { type: 'integer', description: '60 to 480.' }, long_run_max_minutes: { type: 'integer', description: '40 to 240.' }, swims_per_week: { type: 'integer', description: '1 to 5, limited by pool days.' },
+      reset: { type: 'array', description: 'Rules to return to their automatic default.', items: { type: 'string', enum: ['intensity_model', 'quality_per_week', 'strength_per_week', 'strength_block', 'taper_weeks', 'long_ride_max_minutes', 'long_run_max_minutes', 'swims_per_week'] } },
+    } } },
+  { name: 'set_strength_template', description: 'Write the strength session (exercises, sets × reps, load or intent) used for every future strength day: variant A, B or both. Or reset to the built-in programme. Only change this when the athlete asks for specific exercises or a different protocol. Re-plans the following weeks.',
+    input_schema: { type: 'object', properties: { variant: { type: 'string', enum: ['A', 'B', 'both'] }, reset: { type: 'boolean', description: 'Go back to the built-in programme for that variant.' },
+      exercises: { type: 'array', description: '3 to 12 exercises.', items: { type: 'object', properties: { name: { type: 'string' }, sets: { type: 'string', description: 'e.g. "4 × 5" or "3 × 8 each".' }, load: { type: 'string', description: 'e.g. "85% 1RM, 1–2 reps in reserve".' }, note: { type: 'string' } }, required: ['name', 'sets', 'load'] } } }, required: ['variant'] } },
+  { name: 'set_strength_session', description: 'Replace the exercises of one planned strength session (by id), for that day only.',
+    input_schema: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, reason: { type: 'string' },
+      exercises: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, sets: { type: 'string' }, load: { type: 'string' }, note: { type: 'string' } }, required: ['name', 'sets', 'load'] } } }, required: ['id', 'exercises'] } },
+  { name: 'set_notes', description: 'Replace the standing notes you keep about this athlete: lasting preferences and constraints they state (e.g. "avoid running on consecutive days", "left knee: no downhill running"). Shown to you at the start of every conversation. Send the complete new text; an empty string clears it. Not for one-off requests.',
+    input_schema: { type: 'object', properties: { notes: { type: 'string', description: 'Up to 1500 characters.' } }, required: ['notes'] } },
 ];
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -121,6 +168,8 @@ function coachContextLines(s: State, today: string): string[] {
   out.push(`Thresholds: bike FTP ${p.ftp ?? '?'} W, run threshold power ${p.runPower ?? '?'} W, run threshold pace ${p.runPaceSecPerKm ? `${hm(p.runPaceSecPerKm)}/km` : '?'}, swim CSS ${p.cssSecPer100 ? `${hm(p.cssSecPer100)}/100m` : '?'}, bike LTHR ${p.bikeLthr ?? '?'}, run LTHR ${p.runLthr ?? '?'}. Targets: bike by ${p.bikeTarget}, run by ${p.runTarget}.`);
   out.push(`Zones — bike: ${z.bike.map((x) => `${x.id} ${x.target}`).join('; ')} | run: ${z.run.map((x) => `${x.id} ${x.target}`).join('; ')} | swim: ${z.swim.map((x) => `${x.id} ${x.target}`).join('; ')}`);
   out.push(`Settings: max ${p.maxWeeklyHours} h/week, progression ${p.ramp}, recovery cycle ${p.recoveryCycle}, limiter ${p.limiter}, strength ${p.strengthEquipment}.`);
+  out.push(`Protocol: ${describeProtocol(p.protocol)}${p.strengthTemplate ? '; custom strength session' + (p.strengthTemplate.A && p.strengthTemplate.B ? 's A and B' : ` ${p.strengthTemplate.A ? 'A' : 'B'}`) : ''}.`);
+  if (p.coachNotes) out.push(`Coach notes (standing preferences from the athlete): ${p.coachNotes}`);
   if (p.comeback.active) out.push(`Return to training: ${p.comeback.weeksOff} weeks off${p.comeback.resumedOn ? `, resumed ${p.comeback.resumedOn}` : ''}${p.comeback.note ? `. Athlete's note: ${p.comeback.note}` : ''}`);
   out.push(`Daily time limits (min; "open" = no limit set, the plan decides): ${s.availability.days.map((d, i) => `${DAY_NAMES[i]} ${d.minutes ?? 'open'}${d.pool ? ' pool' : ''}${d.gym ? ' gym' : ''}`).join(', ')}`);
   const fx = s.availability.fixed ?? {};
@@ -188,11 +237,22 @@ function coachContextLines(s: State, today: string): string[] {
 // Lines that only change when the athlete edits their profile, settings or goals. A provider that
 // caches the start of the prompt (Gemini's implicit caching) benefits from these coming first and
 // staying identical from one message to the next; everything that moves day to day follows.
-const STABLE = /^(Athlete:|Thresholds:|Zones —|Settings:|Return to training:|Daily time limits|Fixed by the athlete|Date exceptions|Goals:)/;
+const STABLE = /^(Athlete:|Thresholds:|Zones —|Settings:|Protocol:|Coach notes|Return to training:|Daily time limits|Fixed by the athlete|Date exceptions|Goals:)/;
 export function coachContext(s: State, today: string): string { return coachContextLines(s, today).join('\n'); }
 export function coachContextParts(s: State, today: string): { stable: string; live: string } {
   const lines = coachContextLines(s, today);
   return { stable: lines.filter((l) => STABLE.test(l)).join('\n'), live: lines.filter((l) => !STABLE.test(l)).join('\n') };
+}
+
+/** After a settings-type change: record it, re-plan the following weeks, and say what happened. */
+function settled(s: State, today: string, changes: string[], lines: string[]): string {
+  if (!lines.length) return 'Nothing changed — those values were already set.';
+  changes.push(...lines);
+  if (s.season) {
+    generate(s, today, 'future');
+    changes.push('Re-planned the following weeks with the new settings.');
+  }
+  return `${lines.join(' ')} The following weeks were re-planned; pinned and completed sessions were kept. The rest of this week is unchanged — call replan with scope "week" to apply it there too.`;
 }
 
 /** Run one tool call against the state. Returns the text result; records user-visible changes. */
@@ -285,6 +345,31 @@ export function runTool(s: State, today: string, name: string, input: any, chang
       changes.push(scope === 'week' ? 'Rebuilt the rest of this week and the following weeks.' : 'Re-planned the following weeks.');
       const to = addDays(mondayOf(today), 13);
       return `Re-planned. Sessions through ${to}:\n${s.sessions.filter((x) => x.date >= today && x.date <= to).map(line).join('\n')}`;
+    }
+    case 'update_settings': return settled(s, today, changes, applySettings(s, input));
+    case 'set_thresholds': {
+      const lines = applyThresholds(s, input, today);
+      const note = s.profile.autoThresholds && lines.length ? ' Thresholds are set to sync from Intervals.icu, so the next sync may overwrite these; tell the athlete, and that turning that off under Profile keeps them.' : '';
+      return settled(s, today, changes, lines) + note;
+    }
+    case 'set_weekly_availability': return settled(s, today, changes, applyWeeklyAvailability(s, input));
+    case 'set_protocol': return settled(s, today, changes, applyProtocol(s, input));
+    case 'set_strength_template': return settled(s, today, changes, applyStrengthTemplate(s, input));
+    case 'set_strength_session': {
+      const x = find(input.id);
+      if (x.sport !== 'strength') throw new Error('That session is not a strength session. Use replace_workout for swim, bike and run.');
+      const exercises = validateExercises(input.exercises);
+      const before = x.workout.name;
+      x.workout = { ...x.workout, exercises, name: input.name ? String(input.name).slice(0, 80) : x.workout.name, code: 'strength.custom' };
+      x.locked = true; x.origin = 'adapted';
+      x.adaptedNote = `Strength session written by coach${input.reason ? `: ${String(input.reason).slice(0, 200)}` : '.'}`;
+      changes.push(`Rewrote “${before}” on ${dayName(x.date)} (${exercises.length} exercises).`);
+      return `Done: ${exercises.map((e) => `${e.name} ${e.sets} @ ${e.load}`).join('; ')}`;
+    }
+    case 'set_notes': {
+      const lines = applyNotes(s, input);
+      changes.push(...lines);
+      return lines.length ? 'Saved. These notes are shown to you in every conversation from now on.' : 'Nothing changed.';
     }
     default:
       throw new Error(`Unknown tool ${name}`);

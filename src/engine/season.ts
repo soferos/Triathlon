@@ -96,6 +96,7 @@ export function buildSeason(input: SeasonInput): { weeks: SeasonWeek[]; warnings
     const ri = idx(race.date);
     if (ri >= n || ri < 0) continue;
     const d = triDistance(race.type);
+    const taperN = profile.protocol?.taperWeeks ?? TAPER[d];
     if (ri < cursor) {
       warnings.push(`“${race.name}” falls inside your return-to-training block. Treat it as a controlled training day, not a peak.`);
       phases[ri] = 'race'; targetOf[ri] = race;
@@ -107,11 +108,11 @@ export function buildSeason(input: SeasonInput): { weeks: SeasonWeek[]; warnings
       for (let k = 0; k < len && i >= cursor; k++, i--) phases[i] = phase;
     };
     const available = ri - cursor;
-    fill('taper', TAPER[d]);
+    fill('taper', taperN);
     fill('specific', SPECIFIC[d]);
     fill('build', BUILD[d]);
     fill('base', n);
-    const ideal = TAPER[d] + SPECIFIC[d] + BUILD[d] + 4;
+    const ideal = taperN + SPECIFIC[d] + BUILD[d] + 4;
     if (available < ideal) {
       warnings.push(`${available} week${available === 1 ? '' : 's'} of structured training before “${race.name}” (ideal ≥ ${ideal}): base/build are compressed. Expect a solid race rather than a full peak.`);
     }
