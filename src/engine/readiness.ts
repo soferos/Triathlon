@@ -35,7 +35,7 @@ export interface Readiness {
 const mean = (a: number[]) => a.reduce((t, x) => t + x, 0) / a.length;
 const sd = (a: number[]) => { const m = mean(a); return Math.sqrt(mean(a.map((x) => (x - m) ** 2))); };
 
-export function assessReadiness(today: string, wellness: Wellness[], checkin?: Checkin, prefs: RecoveryPrefs = DEFAULT_PREFS): Readiness {
+export function assessReadiness(today: string, wellness: Wellness[], checkin?: Checkin, prefs: RecoveryPrefs = DEFAULT_PREFS, strain?: { penalty: number; status: 'warn' | 'bad'; value: string; detail: string } | null): Readiness {
   const hist = wellness.filter((w) => w.date <= today).sort((a, b) => a.date.localeCompare(b.date));
   const src = pickSources(hist, prefs);
   const when = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
@@ -95,6 +95,12 @@ export function assessReadiness(today: string, wellness: Wellness[], checkin?: C
     const status: Signal['status'] = rel < -0.4 ? 'bad' : rel < -0.25 ? 'warn' : 'good';
     penalty += rel < -0.4 ? 20 : rel < -0.25 ? 8 : 0;
     signals.push({ key: 'form', label: 'Form', value: `${tsb.toFixed(0)} (fitness ${lastW.ctl.toFixed(0)}, fatigue ${lastW.atl.toFixed(0)})`, status, detail: rel < -0.4 ? 'Deep in the hole relative to your fitness. Productive only if planned and short-lived.' : rel < -0.25 ? 'Carrying real fatigue relative to your fitness. Normal late in a loading week; watch the trend.' : 'Fatigue is proportionate to fitness.' });
+  }
+
+  // --- How recent sessions felt (per-session feedback) ---
+  if (strain) {
+    penalty += strain.penalty;
+    signals.push({ key: 'sessions', label: 'Recent sessions', value: strain.value, status: strain.status, detail: strain.detail, source: 'your session feedback, last 4 days' });
   }
 
   // --- Subjective (check-in 1..5, or Intervals.icu wellness 1..4) ---

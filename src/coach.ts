@@ -5,6 +5,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { functionDeclarations, generate as geminiGenerate, generationConfigFor, GeminiError, listModels, pickModel, type GContent, type GPart } from './gemini.ts';
 import { addDays, diffDays, DAY_NAMES, dow, mondayOf } from './engine/dates.ts';
 import { assessReadiness } from './engine/readiness.ts';
+import { feedbackContext, saveFeedback, strainSignal, FEEDBACK_TAGS } from './engine/feedback.ts';
 import { summarizeHistory } from './engine/history.ts';
 import { proposeAdaptations } from './engine/adapt.ts';
 import { gapAnalysis, predictRace } from './engine/course.ts';
@@ -50,6 +51,8 @@ Changing how the plan is built (for lasting changes; for a one-off edit use the 
 - set_thresholds takes only numbers the athlete gives you or a test result they report: never estimate, round or "adjust" a threshold yourself. Weeks off and the date they resumed also come only from what they say. Do not try to shorten or end the return-to-training block; that decision is theirs in Profile.
 - After a settings change the following weeks are re-planned and the rest of this week is left alone; call replan with scope "week" when they want it applied now. Say what changed and where they can see or undo it: Setup → Profile and Availability show these settings, and every change can be undone.
 - Use set_notes only for lasting preferences or constraints the athlete states, kept short; never for one-off requests. Check the standing notes shown to you before suggesting something they have ruled out.
+
+Session feedback: the context shows how recent sessions felt in the athlete's own words (RPE, feel, tags, notes). When they describe how a session went in chat, record it with log_session_feedback (ask which session if unclear; do not guess an RPE they did not give). Look for patterns across several sessions rather than reacting to one data point, say what the pattern means, and propose a change before making a lasting one. If sessions are unrated, ask once, briefly.
 
 Health: the app does not know why they took the break. If they describe symptoms that could be cardiac, respiratory, a bone stress injury, or signs of low energy availability, say plainly that a doctor needs to look at it before intensity continues, and adjust the plan conservatively. Otherwise do not lecture about health.
 
@@ -150,6 +153,8 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
       exercises: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, sets: { type: 'string' }, load: { type: 'string' }, note: { type: 'string' } }, required: ['name', 'sets', 'load'] } } }, required: ['id', 'exercises'] } },
   { name: 'set_notes', description: 'Replace the standing notes you keep about this athlete: lasting preferences and constraints they state (e.g. "avoid running on consecutive days", "left knee: no downhill running"). Shown to you at the start of every conversation. Send the complete new text; an empty string clears it. Not for one-off requests.',
     input_schema: { type: 'object', properties: { notes: { type: 'string', description: 'Up to 1500 characters.' } }, required: ['notes'] } },
+  { name: 'log_session_feedback', description: 'Record how a session felt, in the athlete’s words: RPE 1-10, overall feel 1-5, tags and a note. Use the session id from the snapshot (or an activity id for an unplanned activity). The app uses it in readiness and in proposing adaptations. Replaces what was stored for that session; clear removes it.',
+    input_schema: { type: 'object', properties: { id: { type: 'string', description: 'Session id or activity id.' }, rpe: { type: 'integer', description: '1 (very easy) to 10 (maximal).' }, feel: { type: 'integer', description: '1 awful, 2 poor, 3 OK, 4 good, 5 great.' }, tags: { type: 'array', items: { type: 'string', enum: [...FEEDBACK_TAGS] } }, note: { type: 'string' }, clear: { type: 'boolean' } }, required: ['id'] } },
 ];
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -211,6 +216,7 @@ function coachContextLines(s: State, today: string): string[] {
   const prog = Object.entries(s.progress ?? {}).filter(([, v]) => v);
   if (prog.length) out.push(`Progression offsets earned from execution (levels ahead/behind the calendar): ${prog.map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v}`).join(', ')}`);
   const niggles = (s.niggles ?? []).filter((n) => !n.resolved);
+  out.push(`Session feedback, last 14 days (athlete's own RPE/feel/notes):\n${feedbackContext(s, today)}`);
   if (niggles.length) out.push(`Open niggles: ${niggles.map((n) => `${n.area} (affects ${n.sport}, severity ${n.severity}/3, since ${n.date}${n.note ? `: ${n.note}` : ''})`).join('; ')}`);
   const cb = comebackTracker(p, s.activities, s.wellness, s.season?.weeks ?? [], today);
   if (cb) out.push(`Versus pre-break self (break ${cb.window.start} to ${cb.window.end}): ${cb.rows.filter((r) => r.pct != null).map((r) => `${r.label} ${r.now} vs ${r.before} (${r.pct}%)`).join('; ')}.${cb.regain ? (cb.regain.date ? ` Planned fitness regains 95% of the pre-break peak by ${cb.regain.date}.` : ` The planned season peaks at ${cb.regain.peakPct}% of pre-break fitness.`) : ''}`);
@@ -221,7 +227,7 @@ function coachContextLines(s: State, today: string): string[] {
   const ctl = currentCtl(s);
   const lastW = s.wellness.at(-1);
   if (ctl != null) out.push(`Fitness: CTL ${ctl.toFixed(0)}${lastW?.atl != null ? `, ATL ${lastW.atl.toFixed(0)}, form ${(ctl - lastW.atl).toFixed(0)}` : ''}.`);
-  const r = assessReadiness(today, s.wellness, s.checkins[today], s.profile.recovery);
+  const r = assessReadiness(today, s.wellness, s.checkins[today], s.profile.recovery, strainSignal(s, today));
   out.push(`Readiness today: ${r.status}${r.score != null ? ` (${r.score}/100)` : ''}${r.signals.length ? ` — ${r.signals.map((x) => `${x.label}: ${x.value} [${x.status}]`).join('; ')}` : ''}`);
 
   const h = summarizeHistory(s.activities, s.wellness, today);
@@ -365,6 +371,13 @@ export function runTool(s: State, today: string, name: string, input: any, chang
       x.adaptedNote = `Strength session written by coach${input.reason ? `: ${String(input.reason).slice(0, 200)}` : '.'}`;
       changes.push(`Rewrote “${before}” on ${dayName(x.date)} (${exercises.length} exercises).`);
       return `Done: ${exercises.map((e) => `${e.name} ${e.sets} @ ${e.load}`).join('; ')}`;
+    }
+    case 'log_session_feedback': {
+      const id = String(input.id ?? '');
+      const r = saveFeedback(s, id, input.clear ? {} : input);
+      if (!r.feedback) { changes.push('Cleared session feedback.'); return 'Feedback cleared.'; }
+      changes.push(`Recorded feedback on “${r.feedback.name}” (${r.feedback.date}).`);
+      return `Recorded. ${s.sessions.length ? 'The app now uses it in readiness and adaptation proposals.' : ''}`;
     }
     case 'set_notes': {
       const lines = applyNotes(s, input);

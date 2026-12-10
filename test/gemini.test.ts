@@ -270,7 +270,7 @@ test('every tool schema is valid for Gemini: no empty objects, arrays have items
   const { TOOLS } = await import('../src/coach.ts');
   const { functionDeclarations } = await import('../src/gemini.ts');
   const decls = functionDeclarations(TOOLS as any);
-  assert.equal(decls.length, 17);
+  assert.equal(decls.length, 18);
   const walk = (node: any, path: string) => {
     if (!node || typeof node !== 'object') return;
     for (const bad of ['additionalProperties', '$ref', 'oneOf', 'anyOf', 'allOf', 'minimum', 'maximum', 'default']) assert.ok(!(bad in node), `${path}: ${bad} is not supported`);

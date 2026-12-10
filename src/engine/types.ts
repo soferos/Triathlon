@@ -276,6 +276,14 @@ export interface Activity {
   decoupling?: number;
   /** Exact moving time (s), local start time (HH:MM:SS), and the FTP Intervals.icu held for this activity */
   secs?: number; time?: string; ftp?: number;
+  /** Perceived exertion 1-10 as recorded in Intervals.icu */
+  rpe?: number;
+}
+
+/** How a session felt, in the athlete's words (see feedback.ts) */
+export interface Feedback {
+  rpe?: number; feel?: number; tags?: string[]; note?: string;
+  at: string; date: string; name?: string; sport?: Sport | 'other'; planned?: 'hard' | 'easy';
 }
 
 export interface RecoveryPrefs { rhr: 'auto' | 'resting' | 'sleeping'; hrv: 'auto' | 'rmssd' | 'sdnn' }

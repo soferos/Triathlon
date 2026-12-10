@@ -39,7 +39,7 @@ before(async () => {
     }
     if (req.method === 'GET' && path === '/activities') {
       return json(200, [
-        { id: 'a1', start_date_local: '2026-11-10T07:00:00', type: 'Ride', name: 'Ride', moving_time: 3600, icu_training_load: 55, distance: 30000, icu_weighted_avg_watts: 231, average_heartrate: 138, icu_intensity: 81.2 },
+        { id: 'a1', start_date_local: '2026-11-10T07:00:00', type: 'Ride', name: 'Ride', moving_time: 3600, icu_training_load: 55, distance: 30000, icu_weighted_avg_watts: 231, average_heartrate: 138, icu_intensity: 81.2, icu_rpe: 6 },
         { id: 'a2', start_date_local: '2025-07-01T07:00:00', type: 'Run', name: 'Long run', moving_time: 5400, icu_training_load: 95, distance: 21000 },
         { id: 'a3', start_date_local: '2025-06-01T07:00:00', type: 'VirtualRide', name: 'Zwift', moving_time: 3600, icu_training_load: 70, distance: 35000 },
         { id: 'a4', start_date_local: '2024-03-02T07:00:00', type: 'GravelRide', name: 'Gravel', moving_time: 14400, icu_training_load: 200, distance: 120000 },
@@ -377,4 +377,20 @@ test('recovery fields: overnight HR and SDNN are imported, shown with their sour
   assert.match(data.recovery.used.rhr, /daily resting/);
   assert.equal((await api('PUT', '/api/profile', { ...prof, recovery: { rhr: 'bogus', hrv: 'sdnn' } })).status, 200);
   assert.deepEqual((await api('GET', '/api/state')).data.profile.recovery, { rhr: 'resting', hrv: 'sdnn' }, 'invalid values keep the previous choice');
+});
+
+test('feedback over the API: imported RPE, athlete override, validation, clear', async () => {
+  await api('POST', '/api/intervals/sync', {});
+  let { data } = await api('GET', '/api/state');
+  const view = () => [...data.sessions, ...data.extras].find((q: any) => q.actual?.activityId === 'a1' || q.id === 'a1');
+  assert.equal(view().feedback.rpe, 6);
+  assert.equal(view().feedback.source, 'intervals');
+  assert.equal((await api('PUT', '/api/feedback', { activityId: 'a1', rpe: 11 })).status, 400);
+  assert.equal((await api('PUT', '/api/feedback', {})).status, 400);
+  assert.equal((await api('PUT', '/api/feedback', { activityId: 'a1', rpe: 8, feel: 2, tags: ['legs heavy'], note: 'flat' })).status, 200);
+  data = (await api('GET', '/api/state')).data;
+  assert.deepEqual([view().feedback.rpe, view().feedback.source, view().feedback.note], [8, 'you', 'flat']);
+  assert.equal((await api('PUT', '/api/feedback', { activityId: 'a1' })).status, 200);
+  data = (await api('GET', '/api/state')).data;
+  assert.equal(view().feedback.source, 'intervals', 'back to the imported value');
 });

@@ -197,6 +197,13 @@ build or Fly deploy in the test suite; the server, authentication and persistenc
   and a trend for each threshold (bike FTP from your activities, the rest from when they were set).
 - **Grading on link** — linking an activity grades it against the session's targets straight away,
   a session can be re-graded, and "could not be graded" is retried for a week after a sync.
+- **Session feedback** — rate any session (RPE 1–10, overall feel, tags such as *legs heavy* or *pain*,
+  a note) from its dialog, from the “How did it feel?” card on Today, or just tell the coach in chat
+  (it records it with a tool). RPE logged in Intervals.icu is imported and used unless you override it.
+  The plan reacts: two rough sessions in four days lower the readiness score; an easy session rated
+  RPE 7+ proposes protecting the next hard session; a *pain* tag prompts you to log a niggle. The
+  coach sees the last 14 days of feedback and looks for patterns rather than single data points.
+  It does not change progression levels (that stays driven by measured execution).
 - **Undo** — re-plans, applied adjustments, coach changes, quick edits and deletions leave an undo
   point (the last ten are kept); the confirmation offers Undo and so does the Plan menu.
 - **Device sync state** — the app remembers what it last pushed to Intervals.icu and flags sessions

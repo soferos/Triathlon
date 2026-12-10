@@ -196,8 +196,8 @@ function sessCard(x) {
   const a = x.actual;
   return h('div', { class: `sess ${x.sport} ${x.status} ${missed ? 'missed' : ''}`, onclick: () => sessionDialog(x) },
     h('div', { class: 't' }, roleTag(x), x.workout.name),
-    a ? [h('div', { class: 'm did' }, `Did: ${actualLine(a)}`), h('div', { class: 'm' }, `Planned ${meta(x.workout)}${verdict(x) ? ` · ${verdict(x)}` : ''}${a.exec && a.exec.verdict !== 'unstructured' ? ` · reps ${EXEC[a.exec.verdict]}` : ''}`)]
-      : h('div', { class: 'm' }, `${SPORT[x.sport]} · ${meta(x.workout)}${x.origin === 'adapted' ? ' · adapted' : x.origin === 'custom' ? ' · custom' : ''}${missed ? ' · not done' : ''}`));
+    a ? [fbSummary(x.feedback), h('div', { class: 'm did' }, `Did: ${actualLine(a)}`), h('div', { class: 'm' }, `Planned ${meta(x.workout)}${verdict(x) ? ` · ${verdict(x)}` : ''}${a.exec && a.exec.verdict !== 'unstructured' ? ` · reps ${EXEC[a.exec.verdict]}` : ''}`)]
+      : h('div', { class: 'm' }, `${SPORT[x.sport]} · ${meta(x.workout)}${x.origin === 'adapted' ? ' · adapted' : x.origin === 'custom' ? ' · custom' : ''}${missed ? ' · not done' : ''}`), fbSummary(x.feedback));
 }
 // Proposed changes to the rest of the week, based on what was actually done.
 function adaptCards() {
@@ -207,7 +207,7 @@ function adaptCards() {
   return h('div', { class: 'card adapt' },
     h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, 'Suggested adjustments'), h('span', { class: 'muted small' }, 'from what you have done and logged this week'),
       any && h('span', { class: 'right' }, btn(list.length > 1 ? 'Apply all' : 'Apply', () => act(() => api('POST', '/api/adapt/apply', {}), (r) => r.changes.join(' ') || 'Noted'), 'primary'))),
-    list.map((a) => h('div', { class: 'signal' }, h('span', { class: `pill ${a.kind === 'missed' && !a.actionable ? '' : 'warn'}` }, { bigday: 'Big day', overload: 'Load', missed: 'Missed', niggle: 'Niggle' }[a.kind]),
+    list.map((a) => h('div', { class: 'signal' }, h('span', { class: `pill ${a.kind === 'missed' && !a.actionable ? '' : 'warn'}` }, { bigday: 'Big day', overload: 'Load', missed: 'Missed', niggle: 'Niggle', felt: 'Felt hard' }[a.kind]),
       h('div', { style: 'flex:1' }, h('b', {}, a.title), h('div', { class: 'small' }, a.detail), a.actions.length ? h('ul', { class: 'clean small', style: 'margin-top:4px' }, a.actions.map((t) => h('li', {}, t))) : null),
       h('button', { class: 'btn sm', onclick: () => act(() => api('POST', '/api/adapt/dismiss', { key: a.key }), 'Left as planned') }, a.actionable ? 'Keep as planned' : 'OK'))));
 }
@@ -237,8 +237,43 @@ function verdict(x) {
   const size = r > 1.2 ? `${Math.round((r - 1) * 100)}% longer` : r < 0.8 ? `${Math.round((1 - r) * 100)}% shorter` : '';
   return [size, moved].filter(Boolean).join(', ');
 }
+// How a session felt: RPE, feel, tags and a note. The plan and the coach both read it.
+const FEEL = ['Awful', 'Poor', 'OK', 'Good', 'Great'];
+const FB_TAGS = ['legs heavy', 'felt great', 'too hard', 'too easy', 'cut short', 'heat', 'poor sleep', 'fuelling', 'illness', 'pain', 'stress'];
+const fbLine = (f) => f && [f.rpe && `RPE ${f.rpe}`, f.feel && FEEL[f.feel - 1], f.tags?.length && f.tags.join(', '), f.note && `“${f.note}”`].filter(Boolean).join(' · ');
+function feedbackEditor(id, fb) {
+  const v = { rpe: fb?.rpe ?? null, feel: fb?.feel ?? null, tags: new Set(fb?.tags ?? []) };
+  const note = h('textarea', { rows: 2, maxlength: 600, placeholder: 'Anything the numbers will not show: legs, fuelling, heat, a niggle…' }, fb?.note ?? '');
+  const chip = (label, on, click) => { const b = h('button', { type: 'button', class: `chip ${on() ? 'on' : ''}`, onclick: () => { click(); paint(); } }, label); return b; };
+  const box = h('div', { 'data-nodraft': '', style: 'margin-bottom:14px' });
+  const paint = () => box.replaceChildren(...[
+    h('h3', {}, 'How did it feel?'),
+    fb?.source === 'intervals' && h('p', { class: 'muted small' }, `RPE ${fb.rpe} was recorded in Intervals.icu. Saving here overrides it.`),
+    h('div', { class: 'small muted' }, 'Effort (RPE: 1 very easy · 10 maximal)'),
+    h('div', { class: 'chips', style: 'margin:4px 0 10px' }, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => chip(String(n), () => v.rpe === n, () => { v.rpe = v.rpe === n ? null : n; }))),
+    h('div', { class: 'small muted' }, 'Overall'),
+    h('div', { class: 'chips', style: 'margin:4px 0 10px' }, FEEL.map((l, i) => chip(l, () => v.feel === i + 1, () => { v.feel = v.feel === i + 1 ? null : i + 1; }))),
+    h('div', { class: 'chips small', style: 'margin-bottom:10px' }, FB_TAGS.map((t) => chip(t, () => v.tags.has(t), () => { v.tags.has(t) ? v.tags.delete(t) : v.tags.add(t); }))),
+    note,
+    h('div', { class: 'row', style: 'margin-top:8px' },
+      btn('Save feedback', () => act(() => api('PUT', '/api/feedback', { sessionId: id, rpe: v.rpe, feel: v.feel, tags: [...v.tags], note: note.value }), 'Feedback saved — the plan and the coach can see it'), 'primary'),
+      fb && fb.source === 'you' && btn('Clear', () => act(() => api('PUT', '/api/feedback', { sessionId: id }), 'Feedback cleared').then(() => $('#dlg').close()))),
+  ].filter(Boolean));
+  paint();
+  return box;
+}
+const fbSummary = (f) => (f ? h('div', { class: 'm' }, `Felt: ${fbLine(f)}${f.source === 'intervals' ? ' (Intervals.icu)' : ''}`) : null);
+// Quick prompts on Today for recent sessions nobody has rated yet.
+function feedbackPrompts() {
+  const list = S.feedbackPrompts || [];
+  if (!list.length) return null;
+  return h('div', { class: 'card' }, h('h2', { style: 'margin:0 0 4px' }, 'How did it feel?'), h('p', { class: 'muted small', style: 'margin:0 0 8px' }, 'Effort (RPE) from your last sessions keeps the plan honest: it shapes readiness and what gets moved.'),
+    list.map((u) => h('div', { class: 'signal' }, h('div', { style: 'flex:1' }, h('b', {}, u.name), h('div', { class: 'muted small' }, fmtDate(u.date))),
+      h('div', { class: 'chips small' }, [3, 5, 7, 9].map((n) => h('button', { class: 'chip', title: `RPE ${n}`, onclick: () => act(() => api('PUT', '/api/feedback', { sessionId: u.id, rpe: n }), `Logged RPE ${n}`) }, { 3: 'Easy 3', 5: 'Steady 5', 7: 'Hard 7', 9: 'Max 9' }[n])),
+        h('button', { class: 'chip', onclick: () => { const x = S.sessions.find((q) => q.id === u.id); const e = S.extras.find((q) => q.id === u.id); x ? sessionDialog(x) : e && extraDialog(e); } }, 'Details')))));
+}
 const extraCard = (a) => h('div', { class: `sess extra ${a.sport}`, onclick: () => extraDialog(a) },
-  h('div', { class: 't' }, a.name), h('div', { class: 'm did' }, `Did: ${actualLine(a)}`), h('div', { class: 'm' }, `${a.type || SPORT[a.sport] || 'Activity'} · not in plan`));
+  h('div', { class: 't' }, a.name), h('div', { class: 'm did' }, `Did: ${actualLine(a)}`), h('div', { class: 'm' }, `${a.type || SPORT[a.sport] || 'Activity'} · not in plan`), fbSummary(a.feedback));
 // Choose the planned session an activity really was; the session takes the activity's day and shows what you did.
 function linkPicker(a) {
   const cands = S.sessions.filter((x) => x.sport === a.sport && !x.actual && x.status !== 'skipped' && Math.abs((toDate(x.date) - toDate(a.date)) / 864e5) <= 7)
@@ -253,6 +288,7 @@ function extraDialog(a) {
     h('p', {}, actualLine(a), a.intensity ? ` · IF ${a.intensity}` : ''),
     h('p', { class: 'muted small' }, 'This activity was recorded in Intervals.icu but is not linked to a planned session (none of this sport was close enough, or you unlinked it). Its load still counts in your week and your fitness.'),
     linkPicker(a),
+    feedbackEditor(a.id, a.feedback),
   ]);
 }
 function openDialog(cls, title, body) {
@@ -287,6 +323,7 @@ function sessionDialog(x) {
     x.actual?.decoupling != null && !x.workout.hard && h('div', { class: `notice ${Math.abs(x.actual.decoupling) <= 5 ? 'good' : ''}` },
       h('b', {}, `Aerobic decoupling ${x.actual.decoupling}%`), h('div', { class: 'small', style: 'margin-top:4px' }, Math.abs(x.actual.decoupling) <= 5
         ? 'Heart rate stayed coupled to output: you are aerobically durable at this duration and can extend it.' : 'Heart rate drifted against output in the second half: durability at this duration is still a limiter. Hold the length before adding more, and check fuelling and heat.')),
+    x.sport !== 'race' && x.sport !== 'strength' && (x.actual || x.date <= S.today) && x.status !== 'skipped' && feedbackEditor(x.id, x.feedback),
     x.actual && h('h3', {}, 'What was planned'),
     workoutDetail(x.workout),
     x.sport !== 'race' && x.sport !== 'strength' && h('details', {}, h('summary', { class: 'muted small' }, 'Intervals.icu workout text'), h('pre', { class: 'icu' }, x.workout.icu)),
@@ -368,7 +405,7 @@ function vToday() {
     h('p', { class: 'muted small', style: 'margin-top:10px' }, wk.focus),
     S.ctl != null && h('p', { class: 'muted small' }, `Fitness (CTL) ${S.ctl.toFixed(0)}${S.monotony ? ` · monotony ${S.monotony.monotony}${S.monotony.monotony > 2 ? ' (high: vary your days more)' : ''}` : ''}`)) : null;
   const race = S.nextRace ? card('Next race', h('div', { class: 'stat' }, `${S.nextRace.days} days`), h('div', {}, `${S.nextRace.name} · ${RACE_TYPES[S.nextRace.type]} · priority ${S.nextRace.priority}`), h('div', { class: 'muted small' }, fmtDate(S.nextRace.date, true))) : null;
-  out.push(h('div', { class: 'grid g2' }, h('div', {}, adaptCards(), sessions, upcoming, week), h('div', {}, readiness, niggleCard(), debriefCard(), race)));
+  out.push(h('div', { class: 'grid g2' }, h('div', {}, feedbackPrompts(), adaptCards(), sessions, upcoming, week), h('div', {}, readiness, niggleCard(), debriefCard(), race)));
   return out;
 }
 
@@ -1081,7 +1118,7 @@ function vCoach() {
   const log = h('div', { class: 'chat' },
     msgs.length ? msgs.map((m) => h('div', { class: `msg ${m.role}` }, m.role === 'assistant' ? rich(m.text) : m.text)) : h('div', { class: 'muted' }, 'The coach sees your profile, season, the next two weeks, recent training and today’s readiness, and can look up the rest. It can move, change, add or skip sessions when you ask.'),
     coach.pending && h('div', { class: 'msg assistant muted', id: 'coach-live' }, 'Thinking…'),
-    !coach.pending && coach.changes.length ? h('div', { class: 'notice good' }, h('b', {}, 'Plan changed: '), coach.changes.join(' '), ' ', h('a', { href: '#plan' }, 'View plan'), S.intervals.connected ? ' — push from there to update your devices. ' : ' ', S.undo && h('button', { class: 'btn sm', onclick: doUndo }, 'Undo')) : null);
+    !coach.pending && coach.changes.length ? h('div', { class: 'notice good' }, h('b', {}, 'Changes made: '), coach.changes.join(' '), ' ', h('a', { href: '#plan' }, 'View plan'), S.intervals.connected ? ' — push from there to update your devices. ' : ' ', S.undo && h('button', { class: 'btn sm', onclick: doUndo }, 'Undo')) : null);
   setTimeout(() => { log.scrollTop = log.scrollHeight; if (!coach.pending) ta.focus(); });
   return [
     page('Coach', `${S.coach.label} (${S.coach.model}) with access to your plan and history.`,

@@ -11,6 +11,7 @@ import { addDays, DAY_NAMES, diffDays, dow, mondayOf } from './dates.ts';
 import { bike, run, swim } from './workouts.ts';
 import type { State } from './plan.ts';
 import { dayCap } from './defaults.ts';
+import { describeFeedback, resolveFor } from './feedback.ts';
 
 type Op =
   | { type: 'scale'; id: string; minutes: number }
@@ -22,7 +23,7 @@ type Op =
 export interface Adaptation {
   /** Stable for the same situation, so a dismissal sticks until the situation changes */
   key: string;
-  kind: 'bigday' | 'overload' | 'missed' | 'niggle';
+  kind: 'bigday' | 'overload' | 'missed' | 'niggle' | 'felt';
   title: string;
   detail: string;
   /** Human-readable list of what Apply will do */
@@ -90,6 +91,8 @@ export function proposeAdaptations(s: State, today: string): Adaptation[] {
     return true;
   };
 
+  const plannedFor = (a: Activity) => week.find((x) => x.actual?.activityId === a.id);
+
   // ---------- 0. Niggles ----------
   // Severity 2: no intensity in that sport for four days. Severity 3: none of that sport for a
   // week — runs become rides (same aerobic work, no impact); rides and swims are dropped.
@@ -114,9 +117,33 @@ export function proposeAdaptations(s: State, today: string): Adaptation[] {
     });
   }
 
+  // ---------- 0b. Felt hard / pain (from session feedback) ----------
+  // An easy session that felt hard (RPE 7+) says the legs are not where the plan assumes: protect
+  // the hard session that follows. Pain is not something to train through: log it as a niggle.
+  for (const a of acts.filter((q) => q.date === addDays(today, -1) || q.date === today)) {
+    const fb = resolveFor(s, a);
+    if (!fb) continue;
+    const x = plannedFor(a);
+    if (fb.tags?.includes('pain') && !(s.niggles ?? []).some((n) => !n.resolved && n.sport === a.sport)) {
+      out.push({ key: `pain:${a.id}`, kind: 'felt', title: 'You flagged pain', detail: `You tagged “${a.name}” with pain. Log it as a niggle (Today → Niggles) so the plan keeps intensity out of that sport until it settles — or tell the coach where it hurts.`, actions: [], ops: [] });
+    }
+    const easy = x ? !x.workout.hard : (a.intensity ?? 0) < 0.8;
+    if (!easy || (fb.rpe ?? 0) < 7) continue;
+    const victim = remaining.find((q) => q.workout.hard && q.sport !== 'strength' && editable(q) && !touched.has(q.id) && q.date === addDays(a.date, 1));
+    if (!victim) continue;
+    const later = [1, 2].map((n) => addDays(victim.date, n)).find((d) => fits(victim, d));
+    out.push({
+      key: `felt:${a.id}:${victim.id}`, kind: 'felt',
+      title: `Protect ${day(victim.date)}’s ${victim.workout.name}`,
+      detail: `You rated ${day(a.date)}’s “${a.name}” (planned easy) ${describeFeedback(fb)}. An easy session that costs that much means you are carrying more fatigue than the plan assumes, so a hard session straight after would be done below par.`,
+      actions: [later ? `Move “${victim.workout.name}” from ${day(victim.date)} to ${day(later)}.` : `Replace “${victim.workout.name}” on ${day(victim.date)} with an easy aerobic session.`],
+      ops: [later ? { type: 'move', id: victim.id, date: later } : { type: 'easy', id: victim.id }],
+    });
+    touched.add(victim.id);
+  }
+
   // ---------- 1. Big day ----------
   const yesterday = addDays(today, -1);
-  const plannedFor = (a: Activity) => week.find((x) => x.actual?.activityId === a.id);
   const big = acts.filter((a) => a.date === yesterday || a.date === today).map((a) => {
     const x = plannedFor(a);
     const over = x ? a.tss - x.workout.tss : a.tss;

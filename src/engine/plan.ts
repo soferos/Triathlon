@@ -1,6 +1,6 @@
 // Orchestration: owns the persisted state shape, (re)generates the plan, reconciles completed
 // activities, applies readiness-driven adaptations and builds the payload the UI renders.
-import type { Activity, Availability, Checkin, Goal, Niggle, Profile, Race, SeasonWeek, Session, Sport, Wellness, Workout } from './types.ts';
+import type { Activity, Availability, Checkin, Feedback, Goal, Niggle, Profile, Race, SeasonWeek, Session, Sport, Wellness, Workout } from './types.ts';
 import { courseDemands, gapAnalysis, predictRace } from './course.ts';
 import { comebackTracker, learnedRamp } from './insights.ts';
 import { analyzeRace, personalModel } from './raceanalysis.ts';
@@ -10,6 +10,7 @@ import { addDays, diffDays, mondayOf } from './dates.ts';
 import { buildSeason } from './season.ts';
 import { buildWeek } from './week.ts';
 import { defaultAvailability, defaultProfile } from './defaults.ts';
+import { resolveFor, resolveForSession, strainSignal, unratedRecent } from './feedback.ts';
 import { assessReadiness, HRV_LABEL, monotony, pickSources, RHR_LABEL, type Readiness } from './readiness.ts';
 import { finalize, toIcuText, viewWorkout, zoneTable } from './zones.ts';
 import { bike, run, swim } from './workouts.ts';
@@ -78,9 +79,11 @@ export interface State {
   /** Thresholds over time, appended whenever one changes */
   thresholdLog?: ThresholdEntry[];
   niggles?: Niggle[];
+  /** Per-session feedback keyed a:<activityId> or s:<sessionId> */
+  feedback?: Record<string, Feedback>;
   debrief?: { week: string; text: string; at: string };
   /** Snapshots taken before plan-changing actions, newest last, for Undo */
-  undo?: { label: string; at: string; sessions: Session[]; overrides: Availability['overrides']; dismissedAdapt: string[]; progress: Record<string, number>; unlinked: string[]; progressLog: NonNullable<State['progressLog']>;
+  undo?: { label: string; at: string; sessions: Session[]; overrides: Availability['overrides']; dismissedAdapt: string[]; progress: Record<string, number>; unlinked: string[]; progressLog: NonNullable<State['progressLog']>; feedback?: Record<string, Feedback>;
     /** Settings at the time: the weekly availability pattern and the athlete's profile and protocol (absent in older snapshots) */
     availability?: Availability; profile?: Profile }[];
 }
@@ -149,7 +152,7 @@ export function generate(s: State, today: string, scope: 'future' | 'week' = 'fu
 
 /** Remember the plan as it is now, so the next change can be undone. */
 export function snapshot(s: State, label: string): void {
-  (s.undo ??= []).push({ label, at: new Date().toISOString(), sessions: structuredClone(s.sessions), overrides: structuredClone(s.availability.overrides), availability: structuredClone(s.availability), profile: structuredClone(s.profile), dismissedAdapt: [...(s.dismissedAdapt ?? [])], progress: { ...(s.progress ?? {}) }, unlinked: [...(s.unlinked ?? [])], progressLog: structuredClone(s.progressLog ?? []) });
+  (s.undo ??= []).push({ label, at: new Date().toISOString(), sessions: structuredClone(s.sessions), overrides: structuredClone(s.availability.overrides), availability: structuredClone(s.availability), profile: structuredClone(s.profile), dismissedAdapt: [...(s.dismissedAdapt ?? [])], progress: { ...(s.progress ?? {}) }, unlinked: [...(s.unlinked ?? [])], progressLog: structuredClone(s.progressLog ?? []), feedback: structuredClone(s.feedback ?? {}) });
   if (s.undo.length > 10) s.undo.shift();
 }
 /** Drop the newest snapshot when the action it guarded changed nothing. */
@@ -169,6 +172,7 @@ export function undo(s: State): { label: string; replan: boolean } | null {
   s.progress = snap.progress;
   s.unlinked = snap.unlinked;
   s.progressLog = snap.progressLog;
+  if (snap.feedback) s.feedback = snap.feedback;
   return { label: snap.label, replan: JSON.stringify([s.profile, s.availability.days, s.availability.fixed]) !== before };
 }
 
@@ -435,10 +439,10 @@ function cached<T>(name: string, key: string, fn: () => T): T {
 export function viewState(s: State, today: string) {
   const p = s.profile;
   const dataKey = `${today}|${s.intervals.lastSync}|${s.activities.length}|${s.wellness.length}|${JSON.stringify(p.comeback)}|${s.season?.generatedAt}`;
-  const readiness = assessReadiness(today, s.wellness, s.checkins[today], p.recovery);
+  const readiness = assessReadiness(today, s.wellness, s.checkins[today], p.recovery, strainSignal(s, today));
   const sessions = s.sessions
     .filter((x) => x.date >= addDays(mondayOf(today), -28))
-    .map((x) => ({ ...x, workout: renderWorkout(x.workout, p) }));
+    .map((x) => ({ ...x, workout: renderWorkout(x.workout, p), feedback: resolveForSession(s, x) ?? null }));
 
   // The four weeks just gone (for review) followed by the detailed weeks ahead.
   const thisMonday = mondayOf(today);
@@ -515,7 +519,8 @@ export function viewState(s: State, today: string) {
     history: cached('history', dataKey, () => summarizeHistory(s.activities, s.wellness, today)),
     fitness, ctl: currentCtl(s) ?? null, monotony: monotony(daily),
     activities: s.activities.filter((a) => a.date >= addDays(today, -28)),
-    extras: unplannedActivities(s, addDays(mondayOf(today), -28)),
+    extras: unplannedActivities(s, addDays(mondayOf(today), -28)).map((a) => ({ ...a, feedback: resolveFor(s, a) ?? null })),
+    feedbackPrompts: unratedRecent(s, today),
     currentWeek: past.length,
     unsynced: s.intervals.apiKey ? unsynced(s, today) : null,
     undo: s.undo?.length ? { label: s.undo.at(-1)!.label, at: s.undo.at(-1)!.at, depth: s.undo.length } : null,

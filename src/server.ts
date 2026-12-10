@@ -7,6 +7,8 @@ import { Store } from './store.ts';
 import { addDays, localToday, mondayOf } from './engine/dates.ts';
 import { applyReadiness, customWorkout, discardSnapshot, ensureHorizon, generate, linkActivity, previewWeek, recordThresholds, reconcile, sessionSig, snapshot, toIcs, uid, undo, unlinkSession, viewState } from './engine/plan.ts';
 import { assessReadiness } from './engine/readiness.ts';
+import { saveFeedback } from './engine/feedback.ts';
+import { strainSignal } from './engine/feedback.ts';
 import { aerobicVersion, applyAdaptations, proposeAdaptations, resized } from './engine/adapt.ts';
 import { analyzeExecution, applyProgress, plannedReps, progressKey, revertProgress } from './engine/execution.ts';
 import { buildLeg } from './engine/course.ts';
@@ -466,6 +468,13 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
       s().sessions.sort((a, c) => a.date.localeCompare(c.date));
       return { ok: true };
     },
+    // How a session (or unplanned activity) felt: RPE, feel, tags, note. All-empty clears it.
+    'PUT /api/feedback': async (req) => {
+      const b = await body(req);
+      const id = String(b.sessionId ?? b.activityId ?? '');
+      if (!id) throw new HttpError(400, 'Say which session or activity the feedback is for.');
+      try { return { ok: true, ...saveFeedback(s(), id, b) }; } catch (e: any) { throw new HttpError(400, e.message); }
+    },
     // Detach a completed activity from its session so the session can be moved, changed or skipped.
     'POST /api/sessions/:id/unlink': async (_req, id) => {
       const x = s().sessions.find((q) => q.id === id);
@@ -520,7 +529,7 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
     'POST /api/readiness/apply': async () => {
       const t = today();
       snapshot(s(), 'Readiness adjustment');
-      const changes = applyReadiness(s(), t, assessReadiness(t, s().wellness, s().checkins[t], s().profile.recovery));
+      const changes = applyReadiness(s(), t, assessReadiness(t, s().wellness, s().checkins[t], s().profile.recovery, strainSignal(s(), t)));
       if (!changes.length) discardSnapshot(s());
       return { ok: true, changes };
     },
