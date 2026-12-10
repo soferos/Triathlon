@@ -16,6 +16,7 @@ import { Intervals, IntervalsError, racesFrom, thresholdsFrom } from './interval
 import type { Session } from './engine/types.ts';
 import { activeProvider, chatView, coachConfigured, coachInfo, CoachError, coachTurn, DEBRIEF_PROMPT, geminiKeyOf, resetConversation } from './coach.ts';
 import { GeminiError, listModels, pickModel } from './gemini.ts';
+import { connected, disconnect, finishAuth, refreshTools, startAuth, SwimProError } from './swimpro.ts';
 import { normalizeProtocol } from './engine/protocol.ts';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -468,6 +469,17 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
       s().sessions.sort((a, c) => a.date.localeCompare(c.date));
       return { ok: true };
     },
+    // MySwimPro (MCP): sign in with OAuth, then the coach can use its tools.
+    'POST /api/swimpro/connect': async (req) => {
+      const proto = req.headers['x-forwarded-proto'] === 'https' || (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
+      const base = process.env.PUBLIC_URL?.replace(/\/$/, '') || `${proto}://${req.headers.host}`;
+      try { return { url: await startAuth(s(), `${base}/api/swimpro/callback`) }; } catch (e) { if (e instanceof SwimProError) throw new HttpError(502, e.message); throw e; }
+    },
+    'POST /api/swimpro/refresh': async () => {
+      if (!connected(s())) throw new HttpError(400, 'MySwimPro is not connected.');
+      try { return { ok: true, tools: (await refreshTools(s())).length }; } catch (e) { if (e instanceof SwimProError) throw new HttpError(502, e.message); throw e; }
+    },
+    'POST /api/swimpro/disconnect': async () => { await disconnect(s()); return { ok: true }; },
     // How a session (or unplanned activity) felt: RPE, feel, tags, note. All-empty clears it.
     'PUT /api/feedback': async (req) => {
       const b = await body(req);
@@ -637,6 +649,14 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
             if (!(e instanceof CoachError)) console.error(e);
           } finally { busy = false; store.save(); res.end(); }
           return;
+        }
+        // The redirect back from MySwimPro after sign-in: a page navigation, so it answers with a redirect.
+        if (req.method === 'GET' && url.pathname === '/api/swimpro/callback') {
+          let msg = 'connected';
+          try { await finishAuth(s(), url.searchParams); } catch (e: any) { msg = e instanceof SwimProError ? e.message : 'failed'; if (!(e instanceof SwimProError)) console.error(e); if (s().swimpro) s().swimpro!.error = msg; }
+          store.save();
+          res.writeHead(302, { Location: `/?swimpro=${encodeURIComponent(msg)}#connect`, 'Cache-Control': 'no-store' });
+          return res.end();
         }
         if (req.method === 'GET' && url.pathname === '/api/plan.ics') return send(200, toIcs(s(), today()), 'text/calendar; charset=utf-8');
         const parts = url.pathname.split('/');
