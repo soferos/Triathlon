@@ -16,7 +16,7 @@ import { Intervals, IntervalsError, racesFrom, thresholdsFrom } from './interval
 import type { Session } from './engine/types.ts';
 import { activeProvider, chatView, coachConfigured, coachInfo, CoachError, coachTurn, DEBRIEF_PROMPT, geminiKeyOf, resetConversation } from './coach.ts';
 import { GeminiError, listModels, pickModel } from './gemini.ts';
-import { connected, disconnect, finishAuth, refreshTools, startAuth, SwimProError } from './swimpro.ts';
+import { connected, disconnect, finishAuth, isAppId, McpAppError, refreshTools, startAuth } from './mcpapps.ts';
 import { normalizeProtocol } from './engine/protocol.ts';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -469,17 +469,19 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
       s().sessions.sort((a, c) => a.date.localeCompare(c.date));
       return { ok: true };
     },
-    // MySwimPro (MCP): sign in with OAuth, then the coach can use its tools.
-    'POST /api/swimpro/connect': async (req) => {
+    // Connected apps (MySwimPro, Stryd) over MCP: sign in with OAuth, then the coach can use their tools.
+    'POST /api/mcp/:id/connect': async (req, id) => {
+      if (!isAppId(id)) throw new HttpError(404, 'Unknown app');
       const proto = req.headers['x-forwarded-proto'] === 'https' || (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
       const base = process.env.PUBLIC_URL?.replace(/\/$/, '') || `${proto}://${req.headers.host}`;
-      try { return { url: await startAuth(s(), `${base}/api/swimpro/callback`) }; } catch (e) { if (e instanceof SwimProError) throw new HttpError(502, e.message); throw e; }
+      try { return { url: await startAuth(s(), id, `${base}/api/mcp/${id}/callback`) }; } catch (e) { if (e instanceof McpAppError) throw new HttpError(502, e.message); throw e; }
     },
-    'POST /api/swimpro/refresh': async () => {
-      if (!connected(s())) throw new HttpError(400, 'MySwimPro is not connected.');
-      try { return { ok: true, tools: (await refreshTools(s())).length }; } catch (e) { if (e instanceof SwimProError) throw new HttpError(502, e.message); throw e; }
+    'POST /api/mcp/:id/refresh': async (_req, id) => {
+      if (!isAppId(id)) throw new HttpError(404, 'Unknown app');
+      if (!connected(s(), id)) throw new HttpError(400, 'That app is not connected.');
+      try { return { ok: true, tools: (await refreshTools(s(), id)).length }; } catch (e) { if (e instanceof McpAppError) throw new HttpError(502, e.message); throw e; }
     },
-    'POST /api/swimpro/disconnect': async () => { await disconnect(s()); return { ok: true }; },
+    'POST /api/mcp/:id/disconnect': async (_req, id) => { if (!isAppId(id)) throw new HttpError(404, 'Unknown app'); await disconnect(s(), id); return { ok: true }; },
     // How a session (or unplanned activity) felt: RPE, feel, tags, note. All-empty clears it.
     'PUT /api/feedback': async (req) => {
       const b = await body(req);
@@ -650,12 +652,14 @@ export function createApp(opts: { dataDir: string; today?: () => string; passwor
           } finally { busy = false; store.save(); res.end(); }
           return;
         }
-        // The redirect back from MySwimPro after sign-in: a page navigation, so it answers with a redirect.
-        if (req.method === 'GET' && url.pathname === '/api/swimpro/callback') {
+        // The redirect back from an app's sign-in: a page navigation, so it answers with a redirect.
+        const cb = /^\/api\/mcp\/([a-z]+)\/callback$/.exec(url.pathname);
+        if (req.method === 'GET' && cb && isAppId(cb[1])) {
+          const app = cb[1];
           let msg = 'connected';
-          try { await finishAuth(s(), url.searchParams); } catch (e: any) { msg = e instanceof SwimProError ? e.message : 'failed'; if (!(e instanceof SwimProError)) console.error(e); if (s().swimpro) s().swimpro!.error = msg; }
+          try { await finishAuth(s(), app, url.searchParams); } catch (e: any) { msg = e instanceof McpAppError ? e.message : 'failed'; if (!(e instanceof McpAppError)) console.error(e); const sp = s()[app]; if (sp) sp.error = msg; }
           store.save();
-          res.writeHead(302, { Location: `/?swimpro=${encodeURIComponent(msg)}#connect`, 'Cache-Control': 'no-store' });
+          res.writeHead(302, { Location: `/?app=${app}&result=${encodeURIComponent(msg)}#connect`, 'Cache-Control': 'no-store' });
           return res.end();
         }
         if (req.method === 'GET' && url.pathname === '/api/plan.ics') return send(200, toIcs(s(), today()), 'text/calendar; charset=utf-8');

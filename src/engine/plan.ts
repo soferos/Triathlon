@@ -10,7 +10,7 @@ import { addDays, diffDays, mondayOf } from './dates.ts';
 import { buildSeason } from './season.ts';
 import { buildWeek } from './week.ts';
 import { defaultAvailability, defaultProfile } from './defaults.ts';
-import { swimProView } from '../swimpro.ts';
+import { mcpView } from '../mcpapps.ts';
 import { resolveFor, resolveForSession, strainSignal, unratedRecent } from './feedback.ts';
 import { assessReadiness, HRV_LABEL, monotony, pickSources, RHR_LABEL, type Readiness } from './readiness.ts';
 import { finalize, toIcuText, viewWorkout, zoneTable } from './zones.ts';
@@ -81,7 +81,8 @@ export interface State {
   thresholdLog?: ThresholdEntry[];
   niggles?: Niggle[];
   /** MySwimPro MCP connection: OAuth client, tokens, cached tool list (server-side only) */
-  swimpro?: import('../swimpro.ts').SwimProState;
+  swimpro?: import("../mcpapps.ts").McpAppState;
+  stryd?: import("../mcpapps.ts").McpAppState;
   /** Per-session feedback keyed a:<activityId> or s:<sessionId> */
   feedback?: Record<string, Feedback>;
   debrief?: { week: string; text: string; at: string };
@@ -501,7 +502,7 @@ export function viewState(s: State, today: string) {
     },
     overview: progressOverview(s, today),
     niggles: (s.niggles ?? []).filter((n) => !n.resolved),
-    swimpro: swimProView(s),
+    mcp: mcpView(s),
     debrief: s.debrief ?? null,
     library: s.library.map((l) => ({ id: l.id, workout: renderWorkout(l.workout, p) })),
     season: s.season, sessions, weekStats, weekWarnings: s.weekWarnings,

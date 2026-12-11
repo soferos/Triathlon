@@ -204,14 +204,16 @@ build or Fly deploy in the test suite; the server, authentication and persistenc
   RPE 7+ proposes protecting the next hard session; a *pain* tag prompts you to log a niggle. The
   coach sees the last 14 days of feedback and looks for patterns rather than single data points.
   It does not change progression levels (that stays driven by measured execution).
-- **MySwimPro** — Setup → Connect → *Connect MySwimPro* signs in to MySwimPro's MCP server (beta) with
-  OAuth (the app registers itself and uses PKCE; you log in on MySwimPro, and the access token stays
-  server-side). The coach then gets MySwimPro's tools (named `swimpro_…`, read from the server on
-  connect): it can read your swim plan, workouts and activities and, when you ask, create or change
-  them (scopes: workouts, plans and activities read/write, pools read). It is told to describe any
-  change and wait for your yes, and to treat MySwimPro's text as data. Changes made in MySwimPro are
-  not covered by Undo. The sign-in returns to `/api/swimpro/callback` on whatever address you open the
-  app at (set `PUBLIC_URL` if a proxy hides it), so connect from your deployed URL or localhost.
+- **MySwimPro and Stryd (MCP)** — Setup → Connect → *Connect MySwimPro* / *Connect Stryd* signs in to
+  the app's MCP server (both in beta) with OAuth: the app registers itself and uses PKCE, you log in
+  on the app's own page, and the access token stays server-side. The coach then gets that app's tools
+  (named `swimpro_…` / `stryd_…`, read from the server on connect). MySwimPro: swim plan, workouts and
+  activities, read/write. Stryd (needs a Stryd membership): activities, location and FIT files read,
+  workouts and activities write. The coach is told to describe any change and wait for your yes, to
+  avoid duplicating sessions that already reach your watch through Intervals.icu, and to treat what
+  the apps return as data. Changes made inside those apps are not covered by Undo. The sign-in returns
+  to `/api/mcp/<app>/callback` on whatever address you open the app at (set `PUBLIC_URL` if a proxy
+  hides it), so connect from your deployed URL or localhost.
 - **Undo** — re-plans, applied adjustments, coach changes, quick edits and deletions leave an undo
   point (the last ten are kept); the confirmation offers Undo and so does the Plan menu.
 - **Device sync state** — the app remembers what it last pushed to Intervals.icu and flags sessions

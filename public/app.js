@@ -768,19 +768,27 @@ function coachCard() {
     h('p', { class: 'muted small', style: 'margin-top:10px' }, 'Keys are stored only in data/state.json on the machine running the app and never sent to the browser. You can instead set ANTHROPIC_API_KEY or GEMINI_API_KEY in the environment (on Fly: `fly secrets set GEMINI_API_KEY=…`).'));
 }
 
-// MySwimPro (MCP): sign in once and the coach can read and write your swim programming.
-function swimProCard() {
-  const M = S.swimpro || { connected: false, tools: [] };
-  const go2 = () => act(async () => { const r = await api('POST', '/api/swimpro/connect', {}); location.href = r.url; }, null);
-  return card('MySwimPro',
-    h('p', { class: 'muted small', style: 'margin:0 0 8px' }, 'Connects the coach to your MySwimPro account (beta MCP server) so it can read your swim plan, workouts and activities, and create or change them when you ask. You sign in on MySwimPro; the app never sees your password and keeps the access token on the server only.'),
+// Apps connected over MCP (MySwimPro, Stryd): sign in once and the coach can read and write there.
+const MCP_BLURB = {
+  swimpro: 'Connects the coach to your MySwimPro account (beta MCP server) so it can read your swim plan, workouts and activities, and create or change them when you ask.',
+  stryd: 'Connects the coach to your Stryd account (MCP beta, needs a Stryd membership) so it can read your runs, power, running dynamics and FIT files, and create or manage Stryd workouts when you ask.',
+};
+const MCP_ASKS = {
+  swimpro: 'Asks for read and write access to workouts, plans and activities, and read access to pools.',
+  stryd: 'Asks for read access to activities, their location and FIT files, and write access to workouts and activities.',
+};
+function mcpCard(id) {
+  const M = (S.mcp || {})[id] || { label: id, connected: false, tools: [] };
+  const signIn = () => act(async () => { const r = await api('POST', `/api/mcp/${id}/connect`, {}); location.href = r.url; }, null);
+  return card(M.label,
+    h('p', { class: 'muted small', style: 'margin:0 0 8px' }, MCP_BLURB[id], ` You sign in on ${M.label}; the app never sees your password and keeps the access token on the server only.`),
     M.connected
-      ? [h('div', { class: 'row' }, h('span', { class: 'pill good' }, 'Connected'), h('span', { class: 'muted small' }, `${M.tools.length} tools available to the coach${M.scope ? ` · ${M.scope.split(' ').length} permissions` : ''}`)),
-        M.tools.length ? h('details', { style: 'margin-top:8px' }, h('summary', { class: 'muted small' }, 'Tools the coach can use'), h('ul', { class: 'clean small' }, M.tools.map((t) => h('li', {}, t.name, ' ', h('span', { class: 'muted' }, t.readOnly ? '(read)' : '(can change data)'))))) : h('p', { class: 'muted small' }, 'MySwimPro reported no tools. Refresh the list, or reconnect.'),
-        h('div', { class: 'notice', style: 'margin-top:10px' }, 'The coach is told to describe any change it wants to make in MySwimPro and wait for your yes. It can change your MySwimPro data, and those changes are not part of Undo here.'),
-        h('div', { class: 'row', style: 'margin-top:10px' }, btn('Refresh tools', () => act(() => api('POST', '/api/swimpro/refresh', {}), (r) => `${r.tools} tools found`)), btn('Disconnect', () => act(() => api('POST', '/api/swimpro/disconnect', {}), 'MySwimPro disconnected'), 'danger'))]
+      ? [h('div', { class: 'row' }, h('span', { class: 'pill good' }, 'Connected'), h('span', { class: 'muted small' }, `${M.tools.length} tools available to the coach`)),
+        M.tools.length ? h('details', { style: 'margin-top:8px' }, h('summary', { class: 'muted small' }, 'Tools the coach can use'), h('ul', { class: 'clean small' }, M.tools.map((t) => h('li', {}, t.name, ' ', h('span', { class: 'muted' }, t.readOnly ? '(read)' : '(can change data)'))))) : h('p', { class: 'muted small' }, `${M.label} reported no tools. Refresh the list, or reconnect.`),
+        h('div', { class: 'notice', style: 'margin-top:10px' }, `The coach is told to describe any change it wants to make in ${M.label} and wait for your yes. Changes there are not part of Undo here.`),
+        h('div', { class: 'row', style: 'margin-top:10px' }, btn('Refresh tools', () => act(() => api('POST', `/api/mcp/${id}/refresh`, {}), (r) => `${r.tools} tools found`)), btn('Disconnect', () => act(() => api('POST', `/api/mcp/${id}/disconnect`, {}), `${M.label} disconnected`), 'danger'))]
       : [M.error && h('div', { class: 'notice bad' }, M.error),
-        h('div', { class: 'row' }, btn('Connect MySwimPro', go2, 'primary'), h('span', { class: 'muted small' }, 'Asks for read and write access to workouts, plans and activities, and read access to pools.'))]);
+        h('div', { class: 'row' }, btn(`Connect ${M.label}`, signIn, 'primary'), h('span', { class: 'muted small' }, MCP_ASKS[id]))]);
 }
 function vConnect() {
   const i = S.intervals;
@@ -803,7 +811,8 @@ function vConnect() {
           h('div', { class: 'row' }, key, id, btn('Connect', () => act(() => api('POST', '/api/intervals/connect', { apiKey: key.value, athleteId: id.value }), (r) => `Connected. ${r.activities} activities synced.`), 'primary')),
           h('p', { class: 'muted small', style: 'margin-top:8px' }, 'The key is stored only on the machine running this app (data/state.json, owner-readable) and is never sent to the browser or anywhere except intervals.icu.')]),
     coachCard(),
-    swimProCard(),
+    mcpCard('swimpro'),
+    mcpCard('stryd'),
     S.auth?.enabled && card('This device', h('p', {}, 'You stay signed in on this device for 90 days. Changing the password (`fly secrets set APP_PASSWORD=…`) signs every device out.'),
       btn('Sign out of this device', () => fetch('/logout', { method: 'POST' }).then(() => (location.href = '/login')))),
     card('What syncs',
@@ -1225,13 +1234,13 @@ function vMethod() {
   return [page('Method', 'The training philosophy and the science behind it.'), $('#method').content.cloneNode(true)];
 }
 
-// Back from MySwimPro's sign-in: say how it went, then tidy the address bar.
+// Back from an app's sign-in: say how it went, then tidy the address bar.
 {
   const q = new URLSearchParams(location.search);
-  if (q.has('swimpro')) {
-    const m = q.get('swimpro');
+  if (q.has('app') && q.has('result')) {
+    const m = q.get('result'), name = q.get('app') === 'stryd' ? 'Stryd' : 'MySwimPro';
     history.replaceState(null, '', location.pathname + location.hash);
-    setTimeout(() => toast(m === 'connected' ? 'MySwimPro connected — the coach can now use it' : `MySwimPro: ${m}`, m !== 'connected'), 600);
+    setTimeout(() => toast(m === 'connected' ? `${name} connected — the coach can now use it` : `${name}: ${m}`, m !== 'connected'), 600);
   }
 }
 load().then(autoSync).catch((e) => { $('#main').replaceChildren(h('div', { class: 'notice bad' }, `Could not load: ${e.message}`)); });
