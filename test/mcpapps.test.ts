@@ -100,6 +100,24 @@ test('helpers: tool names and Gemini schema clean-up', () => {
   assert.deepEqual(g, { type: 'object', properties: { a: { type: 'string' }, b: { type: 'integer' }, c: { type: 'string' } }, required: ['a'] });
 });
 
+test('Gemini schema clean-up: empty or repeated enum values, enums on numbers, untyped or empty-object parameters, dangling required', () => {
+  const g = geminiSchema({ type: 'object', required: ['surface', 'gone'], properties: {
+    surface: { type: 'string', enum: ['road', '', 'trail', 'road', null] },
+    only: { enum: [''] },
+    lanes: { type: 'integer', enum: [1, 2, 3], description: 'Lanes.' },
+    free: {},
+    blob: { type: 'object', properties: {} },
+    list: { type: 'array' },
+  } });
+  assert.deepEqual(g.properties.surface, { type: 'string', enum: ['road', 'trail'] });
+  assert.deepEqual(g.properties.only, { type: 'string' });
+  assert.deepEqual(g.properties.lanes, { type: 'integer', description: 'Lanes. Allowed values: 1, 2, 3.' });
+  assert.deepEqual(g.properties.free, { type: 'string' });
+  assert.equal('blob' in g.properties, false);
+  assert.deepEqual(g.properties.list, { type: 'array', items: { type: 'string' } });
+  assert.deepEqual(g.required, ['surface']);
+});
+
 test('sign-in: registers once, uses PKCE and state, swaps the code, loads tools; no secrets reach the browser', async () => {
   const c = await api('POST', '/api/mcp/swimpro/connect', {});
   assert.equal(c.status, 200, JSON.stringify(c.data));

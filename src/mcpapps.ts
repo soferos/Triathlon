@@ -258,5 +258,21 @@ export function geminiSchema(x: any): any {
   }
   if (Array.isArray(out.type)) out.type = out.type.find((t: string) => t !== 'null') ?? 'string';
   if (out.anyOf || out.oneOf) { const alt = (out.anyOf ?? out.oneOf).find((a: any) => a?.type && a.type !== 'null'); delete out.anyOf; delete out.oneOf; Object.assign(out, alt ?? { type: 'string' }); }
+  // Gemini takes enums only on strings, and rejects empty or repeated values.
+  if (Array.isArray(out.enum)) {
+    const vals = [...new Set(out.enum.filter((e: unknown) => e !== null && e !== undefined && e !== '').map(String))];
+    if (out.type && out.type !== 'string') { if (vals.length) out.description = `${out.description ? `${out.description} ` : ''}Allowed values: ${vals.join(', ')}.`; delete out.enum; }
+    else if (vals.length) { out.enum = vals; out.type = 'string'; }
+    else delete out.enum;
+  }
+  if (out.properties && typeof out.properties === 'object' && !Array.isArray(out.properties)) {
+    for (const [pk, pv] of Object.entries<any>(out.properties)) {
+      if (!pv || typeof pv !== 'object') { delete out.properties[pk]; continue; }
+      if (!pv.type) pv.type = 'string'; // a parameter must say what it is
+      if (pv.type === 'object' && !Object.keys(pv.properties ?? {}).length) delete out.properties[pk]; // Gemini rejects an object with nothing in it
+    }
+    if (Array.isArray(out.required)) { out.required = out.required.filter((r: string) => r in out.properties); if (!out.required.length) delete out.required; }
+  } else if (Array.isArray(out.required)) delete out.required;
+  if (out.type === 'array' && !out.items) out.items = { type: 'string' };
   return out;
 }
